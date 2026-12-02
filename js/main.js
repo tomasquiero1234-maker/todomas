@@ -4,6 +4,7 @@ import { AppCtx } from './ctx.js';
 import { getApi } from './api/index.js';
 import { makeT, detectLang, saveLang } from './i18n.js';
 import { cls, debounce, firstName } from './util.js';
+import { VERSION } from './version.js';
 import { Icon, Avatar, Empty } from './components/ui.js';
 import { LoginScreen, NewPasswordScreen, Brand } from './components/login.js';
 import { BoardPage } from './components/board.js';
@@ -33,7 +34,7 @@ const errorTextFor = (t) => (e) => {
 
 // Archivos de la app: al actualizar se vuelven a bajar para no quedar con una versión vieja en caché
 const APP_FILES = [
-  'index.html', 'config.js', 'css/app.css', 'js/main.js', 'js/deps.js', 'js/ctx.js', 'js/i18n.js', 'js/util.js',
+  'index.html', 'config.js', 'css/app.css', 'js/main.js', 'js/version.js', 'js/deps.js', 'js/ctx.js', 'js/i18n.js', 'js/util.js',
   'js/export.js', 'js/api/index.js', 'js/api/demo.js', 'js/api/supabase.js',
   ...['ui', 'board', 'queue', 'team', 'metrics', 'settings', 'admin', 'notifications', 'login', 'task-modal', 'new-task']
     .map((c) => `js/components/${c}.js`),
@@ -52,18 +53,27 @@ function reorderQueues(queues, id, position) {
   return out;
 }
 
-// ¿Se publicó una versión nueva mientras la pestaña estaba abierta?
-function useNewVersion() {
+// ¿Esta pestaña corre una versión vieja? Pasa si se publicó una nueva con la pestaña abierta, o si
+// el navegador armó la app con archivos guardados en caché (GitHub Pages los guarda 10 minutos).
+// Se compara la versión del código cargado (js/version.js) con la publicada (version.txt, sin caché).
+// Si no hay nada a medio hacer, se actualiza sola; si no, muestra la barra para actualizar.
+const UPDATED_KEY = 'todomas-updated-to';
+function useNewVersion(isBusy) {
   const [available, setAvailable] = useState(false);
+  const busy = useRef(isBusy);
+  busy.current = isBusy;
   useEffect(() => {
-    let first = null;
     const check = async () => {
       try {
-        const r = await fetch('index.html', { method: 'HEAD', cache: 'no-store' });
-        const v = r.headers.get('etag') || r.headers.get('last-modified');
-        if (!v) return;
-        if (first === null) first = v;
-        else if (v !== first) setAvailable(true);
+        const r = await fetch(`version.txt?t=${Date.now()}`, { cache: 'no-store' });
+        if (!r.ok) return;
+        const v = (await r.text()).trim();
+        if (!v || v === VERSION) return;
+        let tried = null;
+        try { tried = sessionStorage.getItem(UPDATED_KEY); } catch { /* */ }
+        // una sola vez por versión (si el navegador insiste con lo viejo, queda la barra)
+        if (tried !== v && !busy.current()) return updateNow(v);
+        setAvailable(true);
       } catch { /* sin conexión: se revisa después */ }
     };
     check();
@@ -75,7 +85,8 @@ function useNewVersion() {
   return available;
 }
 
-async function updateNow() {
+async function updateNow(v) {
+  try { if (v) sessionStorage.setItem(UPDATED_KEY, v); } catch { /* */ }
   try { await Promise.all(APP_FILES.map((f) => fetch(f, { cache: 'reload' }))); } catch { /* recarga igual */ }
   location.reload();
 }
@@ -114,7 +125,9 @@ function App({ api, lang, setLang }) {
   const [route, setRoute] = useState(parseHash);
   const [modal, setModal] = useState(null);
   const [toasts, setToasts] = useState([]);
-  const newVersion = useNewVersion();
+  // no se actualiza sola si hay una ficha abierta, algo escrito a medias o una tarjeta en el aire
+  const newVersion = useNewVersion(() => !!modal || !!document.querySelector('.card-chosen, .card-ghost')
+    || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName));
   const t = useMemo(() => makeT(lang), [lang]);
   const errorText = useMemo(() => errorTextFor(t), [t]);
 
@@ -248,7 +261,7 @@ function App({ api, lang, setLang }) {
   return html`<${AppCtx.Provider} value=${ctx}>
     ${newVersion && html`<div class="update-bar" role="status">
       <span>${t('update.text')}</span>
-      <button class="btn sm" onClick=${updateNow}>${t('update.reload')}</button>
+      <button class="btn sm" onClick=${() => updateNow()}>${t('update.reload')}</button>
     </div>`}
     ${api.mode === 'demo' && html`<div class="demo-bar">
       <span><b>${t('demo.badge')}</b> ${t('demo.viewingAs', { name: me.full_name })}</span>

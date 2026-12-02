@@ -159,12 +159,15 @@ En **Usuarios**, cada persona tiene dos opciones:
 - **Plan gratis de Supabase:** si el proyecto pasa una semana sin uso, Supabase lo puede pausar. Se reactiva con un clic desde el panel.
 - **Emails:** el primero puede caer en spam; márquenlo como "no es spam". Si el correo del banco los bloquea, hay que probar con otro remitente o con un dominio propio.
 - **Google Calendar** actualiza los calendarios por URL cada algunas horas, no al instante. Para algo puntual, cada ficha tiene el botón *Google Calendar*.
+- **Versiones nuevas:** publicar siempre con `scripts/publicar.sh` (marca la versión en `js/version.js` y `version.txt`, hace el commit y lo sube). Cada pestaña abierta compara la versión de su código con la publicada: si quedó atrasada (por ejemplo, porque el navegador usó archivos guardados en caché), se actualiza sola cuando no hay nada a medio hacer; si no, muestra la barra **Actualizar**.
 
 ## Estructura
 
 ```
 index.html, config.js, css/app.css
-js/main.js            arranque, sesión, navegación
+js/main.js            arranque, sesión, navegación, actualización automática
+js/version.js, version.txt   versión publicada (las escribe scripts/publicar.sh)
+scripts/publicar.sh   publicar · scripts/sql.sh  correr SQL en Supabase
 js/api/supabase.js    conexión real   ·  js/api/demo.js  modo demo (mismas reglas)
 js/components/        tablero, cola, ficha, métricas, ajustes, usuarios…
 supabase/01_esquema.sql        tablas, reglas de privacidad, cron
