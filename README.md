@@ -130,7 +130,9 @@ Para algo que hacen entre dos o más personas, por ejemplo Tomás y Diego prepar
 
 **Quién lo ve:**
 - Si es **privado**, solo lo ven quienes participan. No aparece en ninguna cola ni conteo, y tampoco lo ve el admin si no participa.
-- Si no es privado y participa Tomás, aparece en su cola como "Tarea de Tomás", sin detalle, igual que sus otras tareas. El orden lo decide Tomás.
+- Si no es privado y participa Tomás, aparece en su cola como "Tarea de Tomás", sin detalle, igual que sus otras tareas.
+
+**El orden es uno solo para todos los que participan.** Cualquiera lo puede subir o bajar arrastrándolo, y el cambio se ve en el tablero de todos y en la cola de Tomás (así que puede quedar antes que pedidos de otros banqueros). Los pedidos no cambian: su orden lo sigue poniendo quien los recibe.
 - También se puede compartir solo para ver con otras personas.
 
 A un pedido no se le pueden sumar personas: los pedidos siguen siendo de quien pide a quien recibe. Los avisos de los pendientes en conjunto llegan solo a la campana, no por email.
@@ -172,6 +174,7 @@ supabase/04_emails_apagados.sql  interruptor de emails (apagado)
 supabase/05_restablecer_contrasenas.sql  pedir y restablecer contraseñas sin email
 supabase/06_quitar_personas.sql  quitar a alguien de TODOmás
 supabase/07_pendientes_en_conjunto.sql  pendientes que hacen entre varias personas
+supabase/08_orden_compartido.sql        en conjunto: un solo orden para todos los que participan
 supabase/functions/            notify (emails), calendar (.ics), reset-password y remove-user
 supabase/pruebas/              pruebas de privacidad del esquema (local y en Supabase)
 ```

@@ -2,7 +2,7 @@
 import { html, useState, useMemo, useRef, useEffect, Sortable } from '../deps.js';
 import { useApp } from '../ctx.js';
 import {
-  cls, isRequest, isJoint, participants, onBoard, queueAnchor, listNames, byPosition, queueOrder, positionBetween,
+  cls, isRequest, isJoint, participants, onBoard, listNames, byPosition, queueOrder, positionBetween,
   dueState, firstName, shortName, tsToLocalDate, todayISO, addDays,
 } from '../util.js';
 import { Icon, Avatar, AvatarStack, Priority, DueChip, Segmented } from './ui.js';
@@ -153,18 +153,15 @@ function RequestsStrip({ requests }) {
 
 // Mover una tarjeta (arrastrar): estado y orden. Lo usan Mi tablero y Equipo.
 export function useMove() {
-  const { t, me, tasks, byId, moveTask, openDone, toast } = useApp();
+  const { tasks, moveTask, openDone } = useApp();
   return async function handleMove(id, status, index, lists) {
     const task = tasks.find((x) => x.id === id);
     if (!task) return;
     const target = lists[status].filter((x) => x.id !== id);
     const patch = {};
-    // en conjunto con quien recibe pedidos: el orden lo decide esa persona en su cola
-    const anchor = queueAnchor(task, byId);
-    const locked = isJoint(task) && anchor !== me.id && byId[anchor]?.accepts_requests;
-    if (status !== 'done' && !locked) patch.position = positionBetween(target[index - 1], target[index]);
+    // en conjunto: un solo orden para todos los que participan (también en la cola de Tomás)
+    if (status !== 'done') patch.position = positionBetween(target[index - 1], target[index]);
     if (status !== task.status) patch.status = status;
-    if (locked && status === task.status) return toast(t('board.orderLocked', { name: firstName(byId[anchor].full_name) }));
     if (patch.status === 'done' && isRequest(task)) return openDone(task.id);
     if (!Object.keys(patch).length) return;
     await moveTask(id, patch);

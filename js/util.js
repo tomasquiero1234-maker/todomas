@@ -15,11 +15,6 @@ export const isJoint = (t) => (t.members || []).length > 0;
 export const participants = (t) => [t.assignee_id, ...(t.members || []).filter((u) => u !== t.assignee_id)];
 // ¿Está en el tablero de esta persona?
 export const onBoard = (t, uid) => t.assignee_id === uid || (t.members || []).includes(uid);
-// En qué tablero se ordena (igual que task_anchor en la base): si participa quien recibe pedidos, en el suyo
-export function queueAnchor(t, byId) {
-  if (byId[t.assignee_id]?.accepts_requests) return t.assignee_id;
-  return (t.members || []).find((u) => byId[u]?.accepts_requests) || t.assignee_id;
-}
 // "Diego", "Diego y Karime", "Diego, Karime y Rodrigo"
 export function listNames(names, lang) {
   try { return new Intl.ListFormat(lang === 'en' ? 'en' : 'es', { type: 'conjunction' }).format(names); } catch { return names.join(', '); }

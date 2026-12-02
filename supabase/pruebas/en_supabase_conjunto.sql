@@ -92,6 +92,10 @@ begin
     get diagnostics v_int = row_count;
     res := array_append(res, (case when v_int = 0 then 'OK' else 'FALLO' end) || '|B no lo puede editar');
 
+    update public.tasks set position = position - 5000 where id = v_task;
+    get diagnostics v_int = row_count;
+    res := array_append(res, (case when v_int = 0 then 'OK' else 'FALLO' end) || '|B (no participa) no le cambia el orden');
+
     begin
       insert into public.task_members (task_id, user_id) values (v_task, v_b);
       res := array_append(res, 'FALLO|B no se puede sumar sola'::text);
@@ -99,19 +103,19 @@ begin
       res := array_append(res, 'OK|B no se puede sumar sola'::text);
     end;
 
-    -- ---------- El orden de la cola lo decide Tomás ----------
+    -- ---------- Un solo orden: cualquiera de los que participan lo reordena ----------
     perform set_config('request.jwt.claim.sub', v_a::text, true),
             set_config('request.jwt.claims', json_build_object('sub', v_a, 'role', 'authenticated')::text, true);
     select position into v_pos from public.tasks where id = v_task;
     update public.tasks set position = v_pos + 1000 where id = v_task;
     select position into v_pos2 from public.tasks where id = v_task;
-    res := array_append(res, (case when v_pos2 = v_pos then 'OK' else 'FALLO' end) || '|A no cambia el orden en la cola de Tomás');
+    res := array_append(res, (case when v_pos2 = v_pos + 1000 then 'OK' else 'FALLO' end) || '|A (participa) cambia el orden, también en la cola de Tomás');
 
     perform set_config('request.jwt.claim.sub', v_tomas::text, true),
             set_config('request.jwt.claims', json_build_object('sub', v_tomas, 'role', 'authenticated')::text, true);
-    update public.tasks set position = v_pos + 1000 where id = v_task;
+    update public.tasks set position = v_pos + 2000 where id = v_task;
     select position into v_pos2 from public.tasks where id = v_task;
-    res := array_append(res, (case when v_pos2 = v_pos + 1000 then 'OK' else 'FALLO' end) || '|Tomás sí lo reordena en su cola');
+    res := array_append(res, (case when v_pos2 = v_pos + 2000 then 'OK' else 'FALLO' end) || '|Tomás también lo reordena');
 
     -- ---------- Comentario y Done avisan a A ----------
     insert into public.task_comments (task_id, author_id, body) values (v_task, v_tomas, 'Comentario de prueba');

@@ -336,11 +336,6 @@ export function createDemoApi() {
       if (!req && uid !== t.created_by && changed('is_private')) throw err('TODOMAS_ONLY_CREATOR');
       const old = { ...t };
       Object.assign(t, patch);
-      // el orden de un pendiente en conjunto con quien recibe pedidos lo decide esa persona
-      if (!req && t.position !== old.position) {
-        const anchor = anchorOf(t);
-        if (anchor !== uid && profile(anchor)?.accepts_requests) t.position = old.position;
-      }
       if (req) t.is_private = false;
       t.updated_at = nowTs();
       if (t.status !== old.status) {

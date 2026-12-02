@@ -399,25 +399,17 @@ language plpgsql security definer set search_path = public as $$
 declare
   uid uuid := auth.uid();
   is_request boolean := old.created_by <> old.assignee_id;
-  anchor uuid;
 begin
   if new.created_by is distinct from old.created_by
      or new.assignee_id is distinct from old.assignee_id then
     raise exception 'TODOMAS_NO_REASSIGN';
   end if;
 
-  -- pendientes en conjunto: todos editan y mueven, pero solo quien lo creó decide si es privado
+  -- pendientes en conjunto: todos editan, mueven el estado y cambian el orden (un solo orden
+  -- para todos, también en la cola de quien recibe pedidos); solo quien lo creó decide si es privado
   if uid is not null and not is_request then
     if new.is_private is distinct from old.is_private and uid <> old.created_by then
       raise exception 'TODOMAS_ONLY_CREATOR';
-    end if;
-    -- si participa quien recibe pedidos, el orden lo decide él en su cola
-    -- (pg_trigger_depth() > 1: lo reubica el propio sistema al sumar a alguien)
-    if new.position is distinct from old.position and pg_trigger_depth() = 1 then
-      anchor := public.task_anchor(old.id, old.assignee_id);
-      if anchor <> uid and exists (select 1 from profiles where id = anchor and accepts_requests) then
-        new.position := old.position;
-      end if;
     end if;
   end if;
 
