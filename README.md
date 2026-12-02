@@ -141,6 +141,8 @@ A un pedido no se le pueden sumar personas: los pedidos siguen siendo de quien p
 
 Solo se puede restablecer la contraseña de quien lo pidió en los últimos 7 días. La función `reset-password` lo verifica y rechaza cualquier otro caso.
 
+**Si el que olvidó la contraseña es el admin**, nadie más se la puede restablecer desde la app. En ese caso, corre `supabase/restablecer_admin.sql` en el SQL Editor: muestra una contraseña temporal (solo en el resultado) y al entrar la app pide elegir una nueva.
+
 ## Desactivar o quitar a alguien
 En **Usuarios**, cada persona tiene dos opciones:
 - **Interruptor Activo:** la persona deja de poder entrar, pero se guarda todo, incluido su historial en las métricas. Se puede volver a activar cuando quieras.

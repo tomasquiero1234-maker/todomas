@@ -106,8 +106,9 @@ function App({ api, lang, setLang }) {
   const errorText = useMemo(() => errorTextFor(t), [t]);
 
   const reload = useCallback(async () => {
+    let me = null;
     try {
-      const me = await api.getMe();
+      me = await api.getMe();
       if (!me || !me.active) {
         setData((d) => ({ ...d, me, loaded: true }));
         return null;
@@ -120,7 +121,8 @@ function App({ api, lang, setLang }) {
       return next;
     } catch (e) {
       console.error(e);
-      setData((d) => ({ ...d, loaded: true, error: e }));
+      // si alcanzamos a saber quién es, lo guardamos (así funciona, por ejemplo, el cambio de contraseña obligatorio)
+      setData((d) => ({ ...d, me: me || d.me, loaded: true, error: e }));
       return null;
     }
   }, [api]);
