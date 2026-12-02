@@ -9,6 +9,21 @@ export const PALETTE = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '
 export const uuid = () => crypto.randomUUID();
 export const cls = (...xs) => xs.filter(Boolean).join(' ');
 export const isRequest = (t) => t.created_by !== t.assignee_id;
+// Pendiente en conjunto: una tarea propia que hacen entre varias personas
+export const isJoint = (t) => (t.members || []).length > 0;
+// Quienes lo hacen: el responsable y quienes participan
+export const participants = (t) => [t.assignee_id, ...(t.members || []).filter((u) => u !== t.assignee_id)];
+// ¿Está en el tablero de esta persona?
+export const onBoard = (t, uid) => t.assignee_id === uid || (t.members || []).includes(uid);
+// En qué tablero se ordena (igual que task_anchor en la base): si participa quien recibe pedidos, en el suyo
+export function queueAnchor(t, byId) {
+  if (byId[t.assignee_id]?.accepts_requests) return t.assignee_id;
+  return (t.members || []).find((u) => byId[u]?.accepts_requests) || t.assignee_id;
+}
+// "Diego", "Diego y Karime", "Diego, Karime y Rodrigo"
+export function listNames(names, lang) {
+  try { return new Intl.ListFormat(lang === 'en' ? 'en' : 'es', { type: 'conjunction' }).format(names); } catch { return names.join(', '); }
+}
 export const locale = (lang) => (lang === 'en' ? 'en-US' : 'es-CL');
 
 // ---------- fechas ----------
@@ -92,10 +107,10 @@ export function goesBefore(a, b) {
 }
 export const byPosition = (a, b) => a.position - b.position || String(a.created_at).localeCompare(String(b.created_at));
 
-// Dónde entra un pendiente nuevo entre los pendientes "todo" de esa persona
+// Dónde entra un pendiente nuevo entre los pendientes "todo" del tablero de esa persona
 export function autoPosition(tasks, assigneeId, f, excludeId) {
   const list = tasks
-    .filter((t) => t.assignee_id === assigneeId && t.status === 'todo' && t.id !== excludeId)
+    .filter((t) => onBoard(t, assigneeId) && t.status === 'todo' && t.id !== excludeId)
     .sort(byPosition);
   let prev = null;
   for (const r of list) {
@@ -129,6 +144,13 @@ export function initials(name = '') {
 }
 export function firstName(name = '') {
   return name.trim().split(/\s+/)[0] || name;
+}
+// Nombre corto: el primer nombre, salvo que otra persona tenga el mismo
+export function shortName(person, byId) {
+  if (!person) return '';
+  const f = firstName(person.full_name);
+  const twin = Object.values(byId).some((p) => p.id !== person.id && firstName(p.full_name) === f);
+  return twin ? person.full_name : f;
 }
 // Tinta legible sobre un color (blanca u oscura)
 export function inkOn(hex) {

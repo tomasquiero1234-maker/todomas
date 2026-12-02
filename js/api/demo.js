@@ -2,7 +2,7 @@
 // mismas reglas de privacidad que la base de datos real, para poder probar
 // la app cambiando de persona.
 import {
-  PALETTE, todayISO, addDays, nowHM, isoWeekday, autoPosition, queueOrder, uuid, isRequest,
+  PALETTE, todayISO, addDays, nowHM, isoWeekday, autoPosition, queueOrder, uuid, isRequest, onBoard,
 } from '../util.js';
 
 const KEY = 'todomas-demo-v1';
@@ -35,7 +35,7 @@ function seed() {
   const db = {
     profiles: PEOPLE.map((p) => ({ ...p, active: true, lang: 'es', email_notifications: true, created_at: tsAt(addDays(T, -120)) })),
     invitations: [],
-    tasks: [], shares: [], comments: [], attachments: [], notifications: [], files: {},
+    tasks: [], shares: [], members: [], comments: [], attachments: [], notifications: [], files: {},
     recurring: [
       { id: uuid(), owner_id: 'u-tomas', title: 'Subir el acta del pipeline', detail: 'Después de la reunión de pipeline (termina a las 12:00).', weekday: 1, due_time: '12:00', priority: 3, is_private: false, active: true, created_at: tsAt(addDays(T, -60)) },
       { id: uuid(), owner_id: 'u-tomas', title: 'Mandar el mail de noticias de la semana', detail: null, weekday: 5, due_time: '17:00', priority: 2, is_private: false, active: true, created_at: tsAt(addDays(T, -60)) },
@@ -108,6 +108,13 @@ function seed() {
   add({ created_by: 'u-karime', assignee_id: 'u-karime', title: 'Trámite personal', is_private: true, due_date: addDays(T, 4), priority: 1, created_at: tsAt(addDays(T, -1)) });
   add({ created_by: 'u-a', assignee_id: 'u-a', title: 'Enviar propuesta a Cliente Beta', client: 'Cliente Beta', due_date: addDays(T, 1), priority: 2, created_at: tsAt(addDays(T, -1)) }, ['u-tomas']);
   add({ created_by: 'u-b', assignee_id: 'u-b', title: 'Actualizar CRM', is_private: true, priority: 1, created_at: tsAt(addDays(T, -1)) });
+  // Pendientes en conjunto
+  const j1 = add({ created_by: 'u-tomas', assignee_id: 'u-tomas', title: 'Presentación para el comité de Cliente Alfa', client: 'Cliente Alfa', detail: 'Yo armo los números, Karime la parte comercial.', due_date: addDays(T, 3), priority: 3, created_at: tsAt(addDays(T, -1), '12:30') });
+  db.members.push({ task_id: j1.id, user_id: 'u-karime', added_by: 'u-tomas', added_at: j1.created_at });
+  const j2 = add({ created_by: 'u-a', assignee_id: 'u-a', title: 'Propuesta conjunta a Cliente Beta', client: 'Cliente Beta', due_date: addDays(T, 5), priority: 2, created_at: tsAt(T, '08:20') });
+  db.members.push({ task_id: j2.id, user_id: 'u-tomas', added_by: 'u-a', added_at: j2.created_at });
+  j2.position = autoPosition(db.tasks.map((x) => ({ ...x, members: db.members.filter((m) => m.task_id === x.id).map((m) => m.user_id) })), 'u-tomas', j2, j2.id);
+
   const done1 = add({ created_by: 'u-karime', assignee_id: 'u-tomas', title: 'Precios de cierre del viernes', priority: 2, due_date: addDays(T, -1), status: 'done', created_at: tsAt(addDays(T, -2), '15:00'), started_at: tsAt(addDays(T, -2), '15:30'), completed_at: tsAt(addDays(T, -1), '10:15'), done_note: 'Te los dejé adjuntos. Ojo con el bono 2031, cotizó con poco volumen.' });
 
   db.comments.push({ id: uuid(), task_id: r1.id, author_id: 'u-tomas', body: 'Voy en eso, te la mando mañana temprano.', created_at: tsAt(T, '09:15') });
@@ -120,6 +127,8 @@ function seed() {
   db.tasks.filter((t) => isRequest(t) && t.status !== 'done' && t.created_at > tsAt(addDays(T, -1), '00:00'))
     .forEach((t) => notif('u-tomas', 'new_request', t, t.created_by));
   notif('u-karime', 'done', done1, 'u-tomas');
+  notif('u-karime', 'joint_added', j1, 'u-tomas');
+  notif('u-tomas', 'joint_added', j2, 'u-a');
   db.resetRequests = [{ id: 1, user_id: 'u-c', requested_at: tsAt(T, '09:05'), resolved_at: null }];
   db.notifications.push({ id: 999, user_id: 'u-tomas', task_id: null, type: 'reset_request', actor_id: 'u-c', payload: { name: 'Banquero C' }, read_at: null, created_at: tsAt(T, '09:05') });
   db.notifications.at(-1).created_at = done1.completed_at;
@@ -131,6 +140,7 @@ export function createDemoApi() {
   let db;
   try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
   if (!db || !db.profiles) db = seed();
+  db.members ||= [];
   const listeners = new Set();
   const authListeners = new Set();
   const save = () => {
@@ -145,8 +155,16 @@ export function createDemoApi() {
   const session = () => (uid && me() ? { user: { id: uid, email: me().email } } : null);
 
   const shared = (taskId, userId) => db.shares.some((s) => s.task_id === taskId && s.user_id === userId);
-  const canSee = (t) => active() && (t.created_by === uid || t.assignee_id === uid || (!t.is_private && shared(t.id, uid)));
-  const canEdit = (t) => active() && (t.created_by === uid || t.assignee_id === uid);
+  const membersOf = (taskId) => db.members.filter((m) => m.task_id === taskId).map((m) => m.user_id);
+  const isMember = (taskId, userId) => db.members.some((m) => m.task_id === taskId && m.user_id === userId);
+  const canSee = (t) => active() && (t.created_by === uid || t.assignee_id === uid || isMember(t.id, uid) || (!t.is_private && shared(t.id, uid)));
+  const canEdit = (t) => active() && (t.created_by === uid || t.assignee_id === uid || isMember(t.id, uid));
+  // tareas con sus participantes, para ordenar por tablero
+  const withMembers = () => db.tasks.map((t) => ({ ...t, members: membersOf(t.id) }));
+  const profile = (id) => db.profiles.find((p) => p.id === id);
+  // igual que task_anchor en la base: si participa quien recibe pedidos, se ordena en su tablero
+  const anchorOf = (t) => (profile(t.assignee_id)?.accepts_requests ? t.assignee_id
+    : membersOf(t.id).find((u) => profile(u)?.accepts_requests) || t.assignee_id);
   const find = (id) => db.tasks.find((t) => t.id === id);
   const name = (id) => db.profiles.find((p) => p.id === id)?.full_name;
 
@@ -160,6 +178,7 @@ export function createDemoApi() {
     return {
       ...clone(t),
       shares: db.shares.filter((s) => s.task_id === t.id).map((s) => s.user_id),
+      members: membersOf(t.id),
       comments_count: db.comments.filter((c) => c.task_id === t.id).length,
       attachments_count: db.attachments.filter((a) => a.task_id === t.id).length,
     };
@@ -179,7 +198,7 @@ export function createDemoApi() {
       if (db.spawns.some((s) => s.recurring_id === r.id && s.date === T)) continue;
       db.spawns.push({ recurring_id: r.id, date: T });
       const t = { id: uuid(), created_by: r.owner_id, assignee_id: r.owner_id, title: r.title, detail: r.detail, client: null, due_date: T, due_time: r.due_time, priority: r.priority, status: 'todo', is_private: r.is_private, done_note: null, recurring_id: r.id, created_at: nowTs(), updated_at: nowTs(), started_at: null, completed_at: null };
-      t.position = autoPosition(db.tasks, t.assignee_id, t, null);
+      t.position = autoPosition(withMembers(), t.assignee_id, t, null);
       db.tasks.push(t);
       changed = true;
     }
@@ -242,6 +261,7 @@ export function createDemoApi() {
       db.attachments = db.attachments.filter((a) => !gone.has(a.task_id) && a.uploaded_by !== userId);
       db.comments = db.comments.filter((c) => !gone.has(c.task_id) && c.author_id !== userId);
       db.shares = db.shares.filter((s) => !gone.has(s.task_id) && s.user_id !== userId);
+      db.members = db.members.filter((m) => !gone.has(m.task_id) && m.user_id !== userId);
       db.tasks = db.tasks.filter((t) => !gone.has(t.id));
       db.notifications = db.notifications.filter((n) => n.actor_id !== userId && n.user_id !== userId);
       db.recurring = db.recurring.filter((r) => r.owner_id !== userId);
@@ -268,10 +288,15 @@ export function createDemoApi() {
     async getQueue(receiverId) {
       const r = db.profiles.find((p) => p.id === receiverId);
       if (!active() || !r?.accepts_requests) return [];
-      return queueOrder(db.tasks.filter((t) => t.assignee_id === receiverId && !t.is_private))
+      return queueOrder(withMembers().filter((t) => onBoard(t, receiverId) && !t.is_private))
         .map((t, i) => {
-          const see = t.created_by === uid || t.assignee_id === uid || shared(t.id, uid);
-          return { task_id: t.id, queue_pos: i + 1, status: t.status, priority: t.priority, due_date: t.due_date, due_time: t.due_time, requester_id: t.created_by, is_request: isRequest(t), can_see: see, title: see ? t.title : null, client: see ? t.client : null, created_at: t.created_at };
+          const see = t.created_by === uid || t.assignee_id === uid || isMember(t.id, uid) || shared(t.id, uid);
+          return {
+            task_id: t.id, queue_pos: i + 1, status: t.status, priority: t.priority, due_date: t.due_date, due_time: t.due_time,
+            requester_id: isRequest(t) ? t.created_by : receiverId, is_request: isRequest(t), can_see: see,
+            title: see ? t.title : null, client: see ? t.client : null, created_at: t.created_at,
+            is_joint: see && t.members.length > 0,
+          };
         });
     },
 
@@ -286,9 +311,16 @@ export function createDemoApi() {
         created_at: nowTs(), updated_at: nowTs(), started_at: null, completed_at: null,
       };
       if (isRequest(t)) t.is_private = false;
-      t.position = autoPosition(db.tasks, t.assignee_id, t, null);
+      t.position = autoPosition(withMembers(), t.assignee_id, t, null);
       db.tasks.push(t);
-      (f.shares || []).filter((u) => u !== uid && !t.is_private).forEach((u) => db.shares.push({ task_id: t.id, user_id: u }));
+      const joint = isRequest(t) ? [] : [...new Set(f.members || [])].filter((u) => u !== uid && profile(u)?.active);
+      joint.forEach((u) => {
+        db.members.push({ task_id: t.id, user_id: u, added_by: uid, added_at: nowTs() });
+        notify(u, 'joint_added', t, uid);
+      });
+      const anchor = anchorOf(t);
+      if (anchor !== t.assignee_id) t.position = autoPosition(withMembers(), anchor, t, t.id);
+      (f.shares || []).filter((u) => u !== uid && !t.is_private && !joint.includes(u)).forEach((u) => db.shares.push({ task_id: t.id, user_id: u }));
       if (isRequest(t)) notify(t.assignee_id, 'new_request', t, uid);
       save();
       return withMeta(t);
@@ -301,8 +333,14 @@ export function createDemoApi() {
       const changed = (k) => k in patch && patch[k] !== t[k];
       if (req && uid === t.created_by && ['status', 'position', 'done_note'].some(changed)) throw err('TODOMAS_ONLY_ASSIGNEE');
       if (req && uid === t.assignee_id && ['title', 'detail', 'client', 'priority'].some(changed)) throw err('TODOMAS_ONLY_REQUESTER');
+      if (!req && uid !== t.created_by && changed('is_private')) throw err('TODOMAS_ONLY_CREATOR');
       const old = { ...t };
       Object.assign(t, patch);
+      // el orden de un pendiente en conjunto con quien recibe pedidos lo decide esa persona
+      if (!req && t.position !== old.position) {
+        const anchor = anchorOf(t);
+        if (anchor !== uid && profile(anchor)?.accepts_requests) t.position = old.position;
+      }
       if (req) t.is_private = false;
       t.updated_at = nowTs();
       if (t.status !== old.status) {
@@ -310,9 +348,12 @@ export function createDemoApi() {
         t.completed_at = t.status === 'done' ? nowTs() : null;
       }
       if (t.status === 'todo' && t.position === old.position && (old.status !== 'todo' || t.due_date !== old.due_date || t.due_time !== old.due_time || t.priority !== old.priority)) {
-        t.position = autoPosition(db.tasks, t.assignee_id, t, t.id);
+        t.position = autoPosition(withMembers(), anchorOf(t), t, t.id);
       }
       if (t.is_private && !old.is_private) db.shares = db.shares.filter((s) => s.task_id !== t.id);
+      if (!req && t.status === 'done' && old.status !== 'done' && membersOf(t.id).length) {
+        [t.assignee_id, ...membersOf(t.id)].filter((u) => u !== uid).forEach((u) => notify(u, 'joint_done', t, uid));
+      }
       if (req) {
         if (t.status === 'done' && old.status !== 'done') notify(t.created_by, 'done', t, t.assignee_id);
         if (t.status !== 'done' && (t.due_date !== old.due_date || t.due_time !== old.due_time)) {
@@ -331,6 +372,27 @@ export function createDemoApi() {
       save();
     },
 
+    async setMembers(id, userIds) {
+      const t = find(id);
+      if (!t || t.created_by !== uid || !active()) throw err('TODOMAS_FORBIDDEN');
+      if (isRequest(t)) throw err('TODOMAS_JOINT_ONLY_OWN');
+      const have = membersOf(id);
+      const want = [...new Set(userIds)].filter((u) => u !== uid);
+      db.members = db.members.filter((m) => m.task_id !== id || want.includes(m.user_id));
+      want.filter((u) => !have.includes(u)).forEach((u) => {
+        if (!profile(u)?.active) throw err('TODOMAS_FORBIDDEN');
+        db.members.push({ task_id: id, user_id: u, added_by: uid, added_at: nowTs() });
+        db.shares = db.shares.filter((s) => !(s.task_id === id && s.user_id === u));
+        notify(u, 'joint_added', t, uid);
+        if (t.status === 'todo' && anchorOf(t) === u) t.position = autoPosition(withMembers(), u, t, t.id);
+      });
+      save();
+    },
+    async leaveTask(id) {
+      db.members = db.members.filter((m) => !(m.task_id === id && m.user_id === uid));
+      save();
+    },
+
     async deleteTask(id) {
       const t = find(id);
       if (!t || t.created_by !== uid) throw err('TODOMAS_FORBIDDEN');
@@ -339,6 +401,7 @@ export function createDemoApi() {
       }
       db.tasks = db.tasks.filter((x) => x.id !== id);
       db.shares = db.shares.filter((s) => s.task_id !== id);
+      db.members = db.members.filter((m) => m.task_id !== id);
       db.comments = db.comments.filter((c) => c.task_id !== id);
       db.attachments.filter((a) => a.task_id === id).forEach((a) => delete db.files[a.storage_path]);
       db.attachments = db.attachments.filter((a) => a.task_id !== id);
@@ -357,7 +420,7 @@ export function createDemoApi() {
       if (!t || !canSee(t)) throw err('TODOMAS_FORBIDDEN');
       const c = { id: uuid(), task_id: taskId, author_id: uid, body: body.trim(), created_at: nowTs() };
       db.comments.push(c);
-      [...new Set([t.created_by, t.assignee_id])].filter((u) => u !== uid)
+      [...new Set([t.created_by, t.assignee_id, ...membersOf(t.id)])].filter((u) => u !== uid)
         .forEach((u) => notify(u, 'comment', t, uid, { comment: c.body.slice(0, 280) }));
       save();
       return clone(c);

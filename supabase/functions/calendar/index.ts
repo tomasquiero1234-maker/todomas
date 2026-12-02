@@ -65,16 +65,25 @@ Deno.serve(async (req) => {
   const appUrl = conf.app_url ?? "";
   const lang = me.lang === "en" ? "en" : "es";
 
-  // Lo que me toca hacer y los pedidos que yo hice a otros
+  // Lo que me toca hacer, los pedidos que yo hice a otros y los pendientes en conjunto en que participo
+  const { data: joinedRows } = await supabase.from("task_members").select("task_id").eq("user_id", me.id);
+  const joined = (joinedRows ?? []).map((r) => r.task_id as string);
   const { data: tasks } = await supabase
     .from("tasks")
     .select("id, title, detail, client, due_date, due_time, priority, created_by, assignee_id, updated_at")
     .neq("status", "done")
     .not("due_date", "is", null)
-    .or(`assignee_id.eq.${me.id},created_by.eq.${me.id}`);
+    .or([`assignee_id.eq.${me.id}`, `created_by.eq.${me.id}`, ...(joined.length ? [`id.in.(${joined.join(",")})`] : [])].join(","));
+
+  const ids = (tasks ?? []).map((t) => t.id);
+  const { data: memberRows } = ids.length
+    ? await supabase.from("task_members").select("task_id, user_id").in("task_id", ids)
+    : { data: [] };
+  const membersOf = (id: string) => (memberRows ?? []).filter((m) => m.task_id === id).map((m) => m.user_id as string);
 
   const { data: people } = await supabase.from("profiles").select("id, full_name");
   const name = (id: string) => people?.find((p) => p.id === id)?.full_name ?? "";
+  const first = (id: string) => name(id).split(/\s+/)[0];
 
   const now = new Date().toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z";
   const lines = [
@@ -90,11 +99,16 @@ Deno.serve(async (req) => {
   ];
 
   for (const t of tasks ?? []) {
-    const mine = t.assignee_id === me.id;
+    const members = membersOf(t.id);
+    const mine = t.assignee_id === me.id || members.includes(me.id);
     const isRequest = t.created_by !== t.assignee_id;
     let summary = t.title;
     if (mine && isRequest) summary = `${t.title} · ${name(t.created_by)}`;
     if (!mine) summary = `→ ${name(t.assignee_id)}: ${t.title}`;
+    if (members.length) {
+      const others = [t.assignee_id, ...members].filter((u) => u !== me.id).map(first);
+      summary = `${t.title} · ${lang === "es" ? "con" : "with"} ${others.join(", ")}`;
+    }
     const desc = [
       t.client ? `${lang === "es" ? "Cliente" : "Client"}: ${t.client}` : "",
       `${lang === "es" ? "Prioridad" : "Priority"}: ${PRIO[lang][t.priority]}`,

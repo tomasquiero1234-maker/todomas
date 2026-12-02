@@ -2,17 +2,21 @@
 import { html, useState, useMemo, useRef, useEffect, Sortable } from '../deps.js';
 import { useApp } from '../ctx.js';
 import {
-  cls, isRequest, byPosition, queueOrder, positionBetween, dueState, firstName, tsToLocalDate, todayISO, addDays,
+  cls, isRequest, isJoint, participants, onBoard, queueAnchor, listNames, byPosition, queueOrder, positionBetween,
+  dueState, firstName, shortName, tsToLocalDate, todayISO, addDays,
 } from '../util.js';
 import { Icon, Avatar, AvatarStack, Priority, DueChip, Segmented } from './ui.js';
 
 export function Card({ task, num }) {
-  const { t, me, byId, openTask } = useApp();
+  const { t, me, byId, openTask, lang } = useApp();
   const req = isRequest(task);
+  const joint = isJoint(task);
   const requester = byId[task.created_by];
   const assignee = byId[task.assignee_id];
   const sharedWith = (task.shares || []).map((id) => byId[id]).filter(Boolean);
-  return html`<article class=${cls('card', req && 'is-request', task.status === 'done' && 'is-done')} data-id=${task.id}
+  // en conjunto: las otras personas que lo hacen (si no participo, todas)
+  const partners = joint ? participants(task).filter((u) => u !== me.id).map((u) => byId[u]).filter(Boolean) : [];
+  return html`<article class=${cls('card', req && 'is-request', joint && 'is-joint', task.status === 'done' && 'is-done')} data-id=${task.id}
     style=${req && requester ? `--who:${requester.color}` : ''} tabindex="0" role="button"
     aria-label=${task.title}
     onClick=${() => openTask(task.id)} onKeyDown=${(e) => e.key === 'Enter' && openTask(task.id)}>
@@ -20,6 +24,11 @@ export function Card({ task, num }) {
       ${task.assignee_id === me.id
         ? html`<${Avatar} person=${requester} size=${18} /><span>${t('card.from', { name: requester?.full_name })}</span>`
         : html`<${Icon} name="arrow" size=${13} /><span>${t('card.to', { name: assignee?.full_name })}</span>`}
+    </div>`}
+    ${joint && html`<div class="card-who joint">
+      <${Icon} name="users" size=${13} />
+      <span>${t('card.with', { names: listNames(partners.map((p) => shortName(p, byId)), lang) })}</span>
+      <${AvatarStack} people=${partners} size=${18} max=${3} />
     </div>`}
     <div class="card-title">${task.title}</div>
     ${task.client && html`<div class="card-client"><${Icon} name="briefcase" size=${13} />${task.client}</div>`}
@@ -32,7 +41,7 @@ export function Card({ task, num }) {
       ${task.recurring_id && html`<span class="meta" title=${t('recurring')}><${Icon} name="repeat" size=${13} /></span>`}
       ${task.comments_count > 0 && html`<span class="meta"><${Icon} name="message" size=${13} />${task.comments_count}</span>`}
       ${task.attachments_count > 0 && html`<span class="meta"><${Icon} name="clip" size=${13} />${task.attachments_count}</span>`}
-      ${!req && sharedWith.length > 0 && html`<span title=${t('sharedWith') + ': ' + sharedWith.map((p) => p.full_name).join(', ')}><${AvatarStack} people=${sharedWith} size=${18} max=${3} /></span>`}
+      ${!req && !joint && sharedWith.length > 0 && html`<span title=${t('sharedWith') + ': ' + sharedWith.map((p) => p.full_name).join(', ')}><${AvatarStack} people=${sharedWith} size=${18} max=${3} /></span>`}
     </div>
   </article>`;
 }
@@ -143,12 +152,13 @@ function RequestsStrip({ requests }) {
 }
 
 export function BoardPage() {
-  const { t, me, tasks, profiles, receivers, openNew, moveTask, openDone } = useApp();
+  const { t, me, tasks, profiles, byId, receivers, openNew, moveTask, openDone, toast } = useApp();
   const [filter, setFilter] = useState('all');
   const [who, setWho] = useState(null);
   const isReceiver = me.accepts_requests;
 
-  const mine = useMemo(() => tasks.filter((x) => x.assignee_id === me.id), [tasks, me.id]);
+  // lo que me toca hacer y los pendientes en conjunto en que participo
+  const mine = useMemo(() => tasks.filter((x) => onBoard(x, me.id)), [tasks, me.id]);
   const myRequests = useMemo(() => tasks.filter((x) => x.created_by === me.id && x.assignee_id !== me.id), [tasks, me.id]);
   // número en la cola: igual al que ven los demás (los privados no cuentan)
   const nums = useMemo(() => {
@@ -160,20 +170,25 @@ export function BoardPage() {
   let shown = mine;
   if (filter === 'requests') shown = shown.filter(isRequest);
   if (filter === 'mine') shown = shown.filter((x) => !isRequest(x));
-  if (who) shown = shown.filter((x) => x.created_by === who);
+  if (who) shown = shown.filter((x) => x.created_by === who || participants(x).includes(who));
 
   const open = mine.filter((x) => x.status !== 'done');
   const urgent = open.filter((x) => ['overdue', 'today'].includes(dueState(x))).length;
   const reqOpen = open.filter(isRequest).length;
-  const requesters = profiles.filter((p) => p.id !== me.id && mine.some((x) => x.created_by === p.id && x.status !== 'done'));
+  const requesters = profiles.filter((p) => p.id !== me.id && mine.some((x) => x.status !== 'done'
+    && (x.created_by === p.id || participants(x).includes(p.id))));
 
   async function handleMove(id, status, index, lists) {
     const task = tasks.find((x) => x.id === id);
     if (!task) return;
     const target = lists[status].filter((x) => x.id !== id);
     const patch = {};
-    if (status !== 'done') patch.position = positionBetween(target[index - 1], target[index]);
+    // en conjunto con quien recibe pedidos: el orden lo decide esa persona en su cola
+    const anchor = queueAnchor(task, byId);
+    const locked = isJoint(task) && anchor !== me.id && byId[anchor]?.accepts_requests;
+    if (status !== 'done' && !locked) patch.position = positionBetween(target[index - 1], target[index]);
     if (status !== task.status) patch.status = status;
+    if (locked && status === task.status) return toast(t('board.orderLocked', { name: firstName(byId[anchor].full_name) }));
     if (patch.status === 'done' && isRequest(task)) return openDone(task.id);
     if (!Object.keys(patch).length) return;
     await moveTask(id, patch);

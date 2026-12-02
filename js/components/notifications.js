@@ -4,7 +4,7 @@ import { useApp } from '../ctx.js';
 import { cls, relTime, fmtDate } from '../util.js';
 import { Icon, Avatar } from './ui.js';
 
-const ICON = { new_request: 'inbox', done: 'check', date_changed: 'calendar', cancelled: 'x', comment: 'message', due_soon: 'clock', digest: 'sun', reset_request: 'lock' };
+const ICON = { new_request: 'inbox', done: 'check', date_changed: 'calendar', cancelled: 'x', comment: 'message', due_soon: 'clock', digest: 'sun', reset_request: 'lock', joint_added: 'users', joint_done: 'check' };
 
 export function notifText(n, { t, byId, lang }) {
   const actor = byId[n.actor_id]?.full_name || '';
@@ -19,6 +19,8 @@ export function notifText(n, { t, byId, lang }) {
     case 'due_soon': return t('notif.due_soon', { n: p.count ?? (p.items || []).length });
     case 'digest': return t('notif.digest', { n: p.open ?? 0 });
     case 'reset_request': return t('notif.reset_request', { actor: actor || p.name || '' });
+    case 'joint_added': return t('notif.joint_added', { actor, title });
+    case 'joint_done': return t('notif.joint_done', { actor, title });
     default: return title;
   }
 }

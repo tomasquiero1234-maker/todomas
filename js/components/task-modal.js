@@ -1,7 +1,7 @@
 // Ficha de un pendiente: editar, compartir, adjuntos, comentarios y marcar Done
 import { html, useState, useEffect, useRef } from '../deps.js';
 import { useApp } from '../ctx.js';
-import { cls, isRequest, fmtDateTime, relTime, fmtBytes, firstName, googleCalendarLink } from '../util.js';
+import { cls, isRequest, isJoint, participants, listNames, fmtDateTime, relTime, fmtBytes, firstName, shortName, googleCalendarLink } from '../util.js';
 import { Icon, Avatar, Priority, StatusPill, Segmented, Toggle, PeoplePicker, Modal, Empty } from './ui.js';
 
 const pick = (x) => ({
@@ -34,11 +34,16 @@ export function TaskModal({ id, onClose }) {
   }
 
   const req = isRequest(task);
+  const joint = isJoint(task);
   const isCreator = task.created_by === me.id;
   const isAssignee = task.assignee_id === me.id;
-  const canEditContent = isCreator;
-  const canEditDate = isCreator || isAssignee;
-  const canStatus = isAssignee;
+  const isMember = (task.members || []).includes(me.id);
+  // en un pendiente en conjunto, todos los que participan editan y mueven el estado
+  const canEditContent = isCreator || isMember;
+  const canEditDate = isCreator || isAssignee || isMember;
+  const canStatus = isAssignee || isMember;
+  const partners = participants(task).filter((u) => u !== me.id).map((u) => byId[u]).filter(Boolean);
+  const partnerNames = listNames(partners.map((p) => shortName(p, byId)), lang);
   const requester = byId[task.created_by];
   const assignee = byId[task.assignee_id];
   const dirty = Object.keys(form).some((k) => String(form[k] ?? '') !== String(pick(task)[k] ?? ''));
@@ -74,9 +79,16 @@ export function TaskModal({ id, onClose }) {
     return run(() => api.updateTask(id, { status: s }));
   };
 
-  const others = profiles.filter((p) => p.active && p.id !== me.id && p.id !== task.assignee_id);
+  const others = profiles.filter((p) => p.active && p.id !== me.id && p.id !== task.assignee_id && !(task.members || []).includes(p.id));
+  const memberCandidates = profiles.filter((p) => p.active && p.id !== me.id);
   const setPrivate = (v) => run(() => api.updateTask(id, { is_private: v }));
   const setShares = (ids) => run(() => api.setShares(id, ids));
+  const setMembers = (ids) => run(() => api.setMembers(id, ids));
+  async function leave() {
+    if (!confirm(t('task.confirmLeave'))) return;
+    await run(() => api.leaveTask(id), t('task.left'));
+    onClose();
+  }
 
   async function upload(files) {
     if (!files?.length) return;
@@ -112,20 +124,24 @@ export function TaskModal({ id, onClose }) {
     loadSide();
   }
   async function remove() {
-    const msg = req && task.status !== 'done' ? t('task.confirmCancel', { name: assignee?.full_name }) : t('task.confirmDelete');
+    const msg = req && task.status !== 'done' ? t('task.confirmCancel', { name: assignee?.full_name })
+      : joint ? t('task.confirmDeleteJoint', { names: partnerNames }) : t('task.confirmDelete');
     if (!confirm(msg)) return;
     await run(() => api.deleteTask(id), req ? t('task.cancelled') : t('task.deleted'));
     onClose();
   }
 
-  const visibleTo = [requester, assignee, ...task.shares.map((u) => byId[u])]
+  const visibleTo = [requester, assignee, ...(task.members || []).map((u) => byId[u]), ...task.shares.map((u) => byId[u])]
     .filter((p, i, arr) => p && arr.findIndex((q) => q?.id === p.id) === i);
   const gcal = googleCalendarLink(task, `${location.origin}${location.pathname}#/board?task=${task.id}`);
 
   const head = html`<div class="task-kind">
     ${req
       ? html`<${Avatar} person=${requester} size=${22} /><span>${t('task.requestFromTo', { from: requester?.full_name, to: assignee?.full_name })}</span>`
-      : html`<${Icon} name=${task.is_private ? 'lock' : 'check'} size=${15} /><span>${task.is_private ? t('task.privateKind') : isCreator ? t('task.yourTask') : t('task.personalKind', { name: requester?.full_name })}</span>`}
+      : joint
+        ? html`<${Icon} name="users" size=${15} /><span>${t('task.jointKind', { names: partnerNames })}</span>
+            ${task.is_private && html`<span class="tag"><${Icon} name="lock" size=${12} />${t('field.private')}</span>`}`
+        : html`<${Icon} name=${task.is_private ? 'lock' : 'check'} size=${15} /><span>${task.is_private ? t('task.privateKind') : isCreator ? t('task.yourTask') : t('task.personalKind', { name: requester?.full_name })}</span>`}
     ${task.recurring_id && html`<span class="tag"><${Icon} name="repeat" size=${12} />${t('recurring')}</span>`}
   </div>`;
 
@@ -189,20 +205,32 @@ export function TaskModal({ id, onClose }) {
         <div class="prewrap">${task.done_note}</div>
       </div>`}
 
+      ${!req && (isCreator || joint) && html`<section class="task-section">
+        <h3><${Icon} name="users" size=${15} />${t('task.members')}</h3>
+        ${isCreator
+          ? html`<${PeoplePicker} people=${memberCandidates} value=${task.members || []} onChange=${setMembers} disabled=${busy} />
+            <p class="hint">${joint ? t('task.membersHint') : t('task.membersAddHint')}</p>`
+          : html`<div class="seen-by">
+              ${participants(task).map((u) => byId[u]).filter(Boolean).map((p) => html`<span class="seen-chip" key=${p.id}><${Avatar} person=${p} size=${20} />${p.id === me.id ? t('you') : p.full_name}</span>`)}
+            </div>
+            <p class="hint">${t('task.membersHintMember', { name: shortName(requester, byId) })}</p>
+            ${isMember && html`<button class="btn ghost sm" disabled=${busy} onClick=${leave}><${Icon} name="x" size=${14} />${t('task.leave')}</button>`}`}
+      </section>`}
+
       <section class="task-section">
-        <h3><${Icon} name="users" size=${15} />${t('task.visibility')}</h3>
+        <h3><${Icon} name="eye" size=${15} />${t('task.visibility')}</h3>
         ${req && html`<p class="hint">${t('task.requestVisibility', { name: firstName(assignee?.full_name) })}</p>`}
         ${!req && isCreator && html`<${Toggle} checked=${task.is_private} disabled=${busy} onChange=${setPrivate}
-            label=${t('field.private')} hint=${t('field.privateHint')} />`}
+            label=${t('field.private')} hint=${joint ? t('field.privateJointHint') : t('field.privateHint')} />`}
         ${isCreator && !task.is_private && others.length > 0 && html`<div class="share-block">
-          <div class="label">${req ? t('task.shareDetailToo') : t('task.shareWith')}</div>
+          <div class="label">${req ? t('task.shareDetailToo') : joint ? t('task.shareJointWith') : t('task.shareWith')}</div>
           <${PeoplePicker} people=${others} value=${task.shares} onChange=${setShares} disabled=${busy} />
         </div>`}
         ${!isCreator && html`<div class="seen-by">
           <span class="label">${t('task.seenBy')}</span>
           ${visibleTo.map((p) => html`<span class="seen-chip" key=${p.id}><${Avatar} person=${p} size=${20} />${p.id === me.id ? t('you') : p.full_name}</span>`)}
         </div>`}
-        ${!req && !task.is_private && isAssignee && me.accepts_requests && html`<p class="hint">${t('task.ownInQueue')}</p>`}
+        ${!req && !task.is_private && (isAssignee || isMember) && me.accepts_requests && html`<p class="hint">${t('task.ownInQueue')}</p>`}
       </section>
 
       <section class="task-section">
@@ -215,11 +243,11 @@ export function TaskModal({ id, onClose }) {
             ${a.uploaded_by === me.id && html`<button class="icon-btn sm" onClick=${() => removeAtt(a)} aria-label=${t('delete')}><${Icon} name="trash" size=${14} /></button>`}
           </li>`)}
         </ul>`}
-        ${(isCreator || isAssignee) && html`<div>
+        ${(isCreator || isAssignee || isMember) && html`<div>
           <input type="file" multiple hidden ref=${fileRef} onChange=${(e) => { upload([...e.target.files]); e.target.value = ''; }} />
           <button class="btn ghost sm" disabled=${busy} onClick=${() => fileRef.current.click()}><${Icon} name="upload" size=${14} />${t('task.addFile')}</button>
         </div>`}
-        ${!atts.length && !(isCreator || isAssignee) && html`<p class="hint">${t('task.noFiles')}</p>`}
+        ${!atts.length && !(isCreator || isAssignee || isMember) && html`<p class="hint">${t('task.noFiles')}</p>`}
       </section>
 
       <section class="task-section">

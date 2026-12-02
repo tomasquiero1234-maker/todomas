@@ -101,6 +101,17 @@ create table if not exists public.task_shares (
 );
 create index if not exists task_shares_user_idx on public.task_shares (user_id);
 
+-- Pendientes en conjunto: otras personas que también lo hacen (además de quien lo creó).
+-- Lo ven en su tablero y lo pueden editar, mover y comentar. Solo en tareas propias, no en pedidos.
+create table if not exists public.task_members (
+  task_id uuid not null references public.tasks(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  added_by uuid references public.profiles(id) on delete set null,
+  added_at timestamptz not null default now(),
+  primary key (task_id, user_id)
+);
+create index if not exists task_members_user_idx on public.task_members (user_id);
+
 create table if not exists public.task_comments (
   id uuid primary key default gen_random_uuid(),
   task_id uuid not null references public.tasks(id) on delete cascade,
@@ -128,7 +139,8 @@ create table if not exists public.notifications (
   user_id uuid not null references public.profiles(id) on delete cascade,
   task_id uuid references public.tasks(id) on delete set null,
   type text not null check (type in
-    ('new_request', 'done', 'date_changed', 'cancelled', 'comment', 'due_soon', 'digest', 'reset_request')),
+    ('new_request', 'done', 'date_changed', 'cancelled', 'comment', 'due_soon', 'digest', 'reset_request',
+     'joint_added', 'joint_done')),
   actor_id uuid references public.profiles(id),
   payload jsonb not null default '{}'::jsonb,
   read_at timestamptz,
@@ -184,6 +196,19 @@ language sql stable security definer set search_path = public as $$
   select exists (select 1 from task_shares where task_id = p_task and user_id = auth.uid());
 $$;
 
+-- ¿Participo en este pendiente en conjunto?
+create or replace function public.is_task_member(p_task uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from task_members where task_id = p_task and user_id = auth.uid());
+$$;
+
+-- ¿Está este pendiente en el tablero de p_user? (lo tiene que hacer o participa)
+create or replace function public.is_on_board(p_task uuid, p_assignee uuid, p_user uuid) returns boolean
+language sql stable set search_path = public as $$
+  select p_assignee = p_user
+      or exists (select 1 from task_members m where m.task_id = p_task and m.user_id = p_user);
+$$;
+
 -- ¿Puedo ver el detalle de este pendiente?
 create or replace function public.can_see_task(p_task uuid) returns boolean
 language sql stable security definer set search_path = public as $$
@@ -192,15 +217,17 @@ language sql stable security definer set search_path = public as $$
     where t.id = p_task
       and (t.created_by = auth.uid()
            or t.assignee_id = auth.uid()
+           or public.is_task_member(t.id)
            or (not t.is_private and public.is_shared_with_me(t.id))));
 $$;
 
--- ¿Puedo editarlo / adjuntarle archivos? (quien lo creó o quien lo tiene que hacer)
+-- ¿Puedo editarlo / adjuntarle archivos? (quien lo creó, quien lo tiene que hacer o quien participa)
 create or replace function public.can_edit_task(p_task uuid) returns boolean
 language sql stable security definer set search_path = public as $$
   select public.is_active_user() and exists (
     select 1 from tasks t
-    where t.id = p_task and (t.created_by = auth.uid() or t.assignee_id = auth.uid()));
+    where t.id = p_task
+      and (t.created_by = auth.uid() or t.assignee_id = auth.uid() or public.is_task_member(t.id)));
 $$;
 
 create or replace function public.is_task_creator(p_task uuid) returns boolean
@@ -239,6 +266,7 @@ language sql immutable as $$
   end;
 $$;
 
+-- p_assignee: la persona en cuyo tablero se ordena (incluye los pendientes en conjunto en que participa)
 create or replace function public.auto_position(
   p_assignee uuid, p_date date, p_time time, p_prio smallint, p_exclude uuid)
 returns double precision
@@ -248,10 +276,11 @@ declare
   prev double precision;
 begin
   for r in
-    select position, due_date, due_time, priority
-    from tasks
-    where assignee_id = p_assignee and status = 'todo' and id is distinct from p_exclude
-    order by position, created_at
+    select t.position, t.due_date, t.due_time, t.priority
+    from tasks t
+    where public.is_on_board(t.id, t.assignee_id, p_assignee)
+      and t.status = 'todo' and t.id is distinct from p_exclude
+    order by t.position, t.created_at
   loop
     if public.goes_before(p_date, p_time, p_prio, r.due_date, r.due_time, r.priority) then
       return case when prev is null then r.position - 1 else (prev + r.position) / 2 end;
@@ -260,6 +289,18 @@ begin
   end loop;
   return coalesce(prev, 0) + 1;
 end $$;
+
+-- ¿En qué tablero se ordena un pendiente? Si participa alguien que recibe pedidos
+-- (Tomás), en el suyo: así el orden de su cola es uno solo y lo decide él.
+create or replace function public.task_anchor(p_task uuid, p_assignee uuid) returns uuid
+language sql stable security definer set search_path = public as $$
+  select case
+    when exists (select 1 from profiles where id = p_assignee and accepts_requests) then p_assignee
+    else coalesce((select m.user_id from task_members m join profiles p on p.id = m.user_id
+                   where m.task_id = p_task and p.accepts_requests
+                   order by m.added_at, m.user_id limit 1), p_assignee)
+  end;
+$$;
 
 
 -- =====================================================================
@@ -358,10 +399,26 @@ language plpgsql security definer set search_path = public as $$
 declare
   uid uuid := auth.uid();
   is_request boolean := old.created_by <> old.assignee_id;
+  anchor uuid;
 begin
   if new.created_by is distinct from old.created_by
      or new.assignee_id is distinct from old.assignee_id then
     raise exception 'TODOMAS_NO_REASSIGN';
+  end if;
+
+  -- pendientes en conjunto: todos editan y mueven, pero solo quien lo creó decide si es privado
+  if uid is not null and not is_request then
+    if new.is_private is distinct from old.is_private and uid <> old.created_by then
+      raise exception 'TODOMAS_ONLY_CREATOR';
+    end if;
+    -- si participa quien recibe pedidos, el orden lo decide él en su cola
+    -- (pg_trigger_depth() > 1: lo reubica el propio sistema al sumar a alguien)
+    if new.position is distinct from old.position and pg_trigger_depth() = 1 then
+      anchor := public.task_anchor(old.id, old.assignee_id);
+      if anchor <> uid and exists (select 1 from profiles where id = anchor and accepts_requests) then
+        new.position := old.position;
+      end if;
+    end if;
   end if;
 
   if uid is not null and is_request then
@@ -404,7 +461,8 @@ begin
        or new.due_date is distinct from old.due_date
        or new.due_time is distinct from old.due_time
        or new.priority is distinct from old.priority) then
-    new.position := public.auto_position(new.assignee_id, new.due_date, new.due_time, new.priority, new.id);
+    new.position := public.auto_position(public.task_anchor(new.id, new.assignee_id),
+                                         new.due_date, new.due_time, new.priority, new.id);
   end if;
   return new;
 end $$;
@@ -424,6 +482,15 @@ begin
   elsif tg_op = 'UPDATE' then
     if new.is_private and not old.is_private then
       delete from task_shares where task_id = new.id;
+    end if;
+    -- pendiente en conjunto terminado: avisa a los demás participantes
+    if new.created_by = new.assignee_id and new.status = 'done' and old.status <> 'done' then
+      insert into notifications (user_id, task_id, type, actor_id, payload)
+      select p.who, new.id, 'joint_done', coalesce(uid, new.created_by), public.task_payload(new)
+      from (select new.assignee_id as who
+            union select m.user_id from task_members m where m.task_id = new.id) p
+      where p.who is distinct from uid
+        and exists (select 1 from task_members m where m.task_id = new.id);
     end if;
     if new.created_by <> new.assignee_id then
       if new.status = 'done' and old.status <> 'done' then
@@ -466,7 +533,7 @@ create trigger todomas_tasks_after_change
   after insert or update or delete on public.tasks
   for each row execute function public.tasks_after_change();
 
--- Comentarios: avisan dentro de la app (sin email) a quien pidió y a quien lo hace
+-- Comentarios: avisan dentro de la app (sin email) a quien pidió, a quien lo hace y a quienes participan
 create or replace function public.comments_after_insert() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
@@ -474,10 +541,66 @@ begin
   select distinct r.uid, t.id, 'comment', new.author_id,
          public.task_payload(t) || jsonb_build_object('comment', left(new.body, 280))
   from tasks t
-  cross join lateral unnest(array[t.created_by, t.assignee_id]) as r(uid)
+  cross join lateral (
+    select unnest(array[t.created_by, t.assignee_id])
+    union select m.user_id from task_members m where m.task_id = t.id
+  ) as r(uid)
   where t.id = new.task_id and r.uid <> new.author_id;
   return new;
 end $$;
+
+-- Pendientes en conjunto: solo en tareas propias (no en pedidos), con personas activas
+create or replace function public.task_members_before_insert() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  t public.tasks;
+begin
+  select * into t from tasks where id = new.task_id;
+  if not found or t.created_by <> t.assignee_id then
+    raise exception 'TODOMAS_JOINT_ONLY_OWN';
+  end if;
+  if new.user_id = t.assignee_id then
+    raise exception 'TODOMAS_JOINT_SELF';
+  end if;
+  if not exists (select 1 from profiles where id = new.user_id and active) then
+    raise exception 'TODOMAS_FORBIDDEN';
+  end if;
+  new.added_by := coalesce(auth.uid(), t.created_by);
+  new.added_at := now();
+  return new;
+end $$;
+
+create or replace function public.task_members_after_insert() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  t public.tasks;
+begin
+  select * into t from tasks where id = new.task_id;
+  -- ya participa: no hace falta compartírselo aparte
+  delete from task_shares where task_id = new.task_id and user_id = new.user_id;
+  if new.user_id is distinct from auth.uid() then
+    insert into notifications (user_id, task_id, type, actor_id, payload)
+    values (new.user_id, t.id, 'joint_added', new.added_by, public.task_payload(t));
+  end if;
+  -- si se suma quien recibe pedidos, el pendiente toma su lugar en su cola
+  if t.status = 'todo' and public.task_anchor(t.id, t.assignee_id) = new.user_id
+     and new.user_id <> t.assignee_id then
+    update tasks
+    set position = public.auto_position(new.user_id, t.due_date, t.due_time, t.priority, t.id)
+    where id = t.id;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists todomas_task_members_before_insert on public.task_members;
+create trigger todomas_task_members_before_insert
+  before insert on public.task_members
+  for each row execute function public.task_members_before_insert();
+
+drop trigger if exists todomas_task_members_after_insert on public.task_members;
+create trigger todomas_task_members_after_insert
+  after insert on public.task_members
+  for each row execute function public.task_members_after_insert();
 
 drop trigger if exists todomas_comments_after_insert on public.task_comments;
 create trigger todomas_comments_after_insert
@@ -496,11 +619,11 @@ language sql stable security definer set search_path = public as $$
   select jsonb_build_object('emails_enabled', public.emails_enabled());
 $$;
 
--- Qué avisos van también por email
+-- Qué avisos van también por email (comentarios y pendientes en conjunto: solo en la app)
 create or replace function public.notifications_before_insert() returns trigger
 language plpgsql security definer set search_path = public as $$
 begin
-  if new.type = 'comment' or not public.emails_enabled() or not exists (
+  if new.type in ('comment', 'joint_added', 'joint_done') or not public.emails_enabled() or not exists (
        select 1 from profiles p
        where p.id = new.user_id and p.active and p.email_notifications) then
     new.email_status := 'skipped';
@@ -517,6 +640,8 @@ create trigger todomas_notifications_before_insert
 -- =====================================================================
 -- 6. La cola pública: todos ven que existe cada pedido, el detalle
 --    solo quien puede verlo. Los privados no aparecen.
+--    Los pendientes en conjunto en que participa quien recibe pedidos
+--    cuentan como tareas suyas ("Tarea de Tomás").
 -- =====================================================================
 
 drop function if exists public.get_queue(uuid);
@@ -533,22 +658,26 @@ returns table (
   can_see boolean,
   title text,
   client text,
-  created_at timestamptz
+  created_at timestamptz,
+  is_joint boolean
 )
 language sql stable security definer set search_path = public as $$
-  select q.id, q.pos, q.status, q.priority, q.due_date, q.due_time, q.created_by,
+  select q.id, q.pos, q.status, q.priority, q.due_date, q.due_time,
+         case when q.created_by <> q.assignee_id then q.created_by else p_receiver end,
          q.created_by <> q.assignee_id,
          q.can_see,
          case when q.can_see then q.title end,
          case when q.can_see then q.client end,
-         q.created_at
+         q.created_at,
+         q.can_see and exists (select 1 from task_members m where m.task_id = q.id)
   from (
     select t.*,
            (row_number() over (order by (t.status = 'doing') desc, t.position, t.created_at))::int as pos,
            (t.created_by = auth.uid() or t.assignee_id = auth.uid()
+            or exists (select 1 from task_members m where m.task_id = t.id and m.user_id = auth.uid())
             or exists (select 1 from task_shares s where s.task_id = t.id and s.user_id = auth.uid())) as can_see
     from tasks t
-    where t.assignee_id = p_receiver
+    where public.is_on_board(t.id, t.assignee_id, p_receiver)
       and t.status <> 'done'
       and not t.is_private
   ) q
@@ -595,25 +724,28 @@ create or replace function public.run_morning(p_today date) returns void
 language plpgsql security definer set search_path = public as $$
 begin
   -- "Por vencer" (atrasados, hoy y mañana) para quienes no reciben pedidos
+  -- (lo que les toca hacer y los pendientes en conjunto en que participan)
   insert into notifications (user_id, type, payload)
-  select t.assignee_id, 'due_soon', jsonb_build_object(
+  select b.uid, 'due_soon', jsonb_build_object(
            'count', count(*),
            'items', jsonb_agg(jsonb_build_object(
               'task_id', t.id, 'title', t.title, 'due_date', t.due_date,
               'due_time', to_char(t.due_time, 'HH24:MI'), 'priority', t.priority)
               order by t.due_date, t.due_time nulls last))
-  from tasks t
-  join profiles p on p.id = t.assignee_id and p.active and not p.accepts_requests
+  from (select x.assignee_id as uid, x.id from tasks x
+        union select m.user_id, m.task_id from task_members m) b
+  join tasks t on t.id = b.id
+  join profiles p on p.id = b.uid and p.active and not p.accepts_requests
   where t.status <> 'done' and t.due_date is not null and t.due_date <= p_today + 1
-  group by t.assignee_id;
+  group by b.uid;
 
   -- Resumen del día para quien recibe pedidos (incluye lo que vence)
   insert into notifications (user_id, type, payload)
   select p.id, 'digest', jsonb_build_object(
       'date', p_today,
-      'open', (select count(*) from tasks t where t.assignee_id = p.id and t.status <> 'done'),
-      'doing', (select count(*) from tasks t where t.assignee_id = p.id and t.status = 'doing'),
-      'due_soon', (select count(*) from tasks t where t.assignee_id = p.id and t.status <> 'done'
+      'open', (select count(*) from tasks t where public.is_on_board(t.id, t.assignee_id, p.id) and t.status <> 'done'),
+      'doing', (select count(*) from tasks t where public.is_on_board(t.id, t.assignee_id, p.id) and t.status = 'doing'),
+      'due_soon', (select count(*) from tasks t where public.is_on_board(t.id, t.assignee_id, p.id) and t.status <> 'done'
                      and t.due_date <= p_today + 1),
       'new_24h', (select count(*) from tasks t where t.assignee_id = p.id and t.created_by <> p.id
                     and t.created_at > now() - interval '24 hours'),
@@ -628,7 +760,7 @@ begin
                    'requester_name', case when t.created_by <> t.assignee_id
                      then (select q.full_name from profiles q where q.id = t.created_by) end) as item
           from tasks t
-          where t.assignee_id = p.id and t.status <> 'done'
+          where public.is_on_board(t.id, t.assignee_id, p.id) and t.status <> 'done'
           order by 1
           limit 20
         ) x), '[]'::jsonb))
@@ -726,6 +858,7 @@ alter table public.user_secrets enable row level security;
 alter table public.recurring_tasks enable row level security;
 alter table public.tasks enable row level security;
 alter table public.task_shares enable row level security;
+alter table public.task_members enable row level security;
 alter table public.task_comments enable row level security;
 alter table public.task_attachments enable row level security;
 alter table public.notifications enable row level security;
@@ -761,13 +894,14 @@ create policy recurring_own on public.recurring_tasks for all to authenticated
   using (owner_id = auth.uid() and public.is_active_user())
   with check (owner_id = auth.uid() and public.is_active_user());
 
--- tasks: ves lo que creaste, lo que te toca hacer y lo que te compartieron (si no es privado).
--- Los privados los ve solo su dueño: ni el admin.
+-- tasks: ves lo que creaste, lo que te toca hacer, aquello en que participas y lo que te
+-- compartieron (si no es privado). Los privados los ven solo quienes participan: ni el admin.
 drop policy if exists tasks_select on public.tasks;
 create policy tasks_select on public.tasks for select to authenticated
   using (public.is_active_user() and (
     created_by = auth.uid()
     or assignee_id = auth.uid()
+    or public.is_task_member(id)
     or (not is_private and public.is_shared_with_me(id))));
 drop policy if exists tasks_insert on public.tasks;
 create policy tasks_insert on public.tasks for insert to authenticated
@@ -777,8 +911,8 @@ create policy tasks_insert on public.tasks for insert to authenticated
                where p.id = assignee_id and p.active and p.accepts_requests)));
 drop policy if exists tasks_update on public.tasks;
 create policy tasks_update on public.tasks for update to authenticated
-  using (public.is_active_user() and (created_by = auth.uid() or assignee_id = auth.uid()))
-  with check (created_by = auth.uid() or assignee_id = auth.uid());
+  using (public.is_active_user() and (created_by = auth.uid() or assignee_id = auth.uid() or public.is_task_member(id)))
+  with check (created_by = auth.uid() or assignee_id = auth.uid() or public.is_task_member(id));
 drop policy if exists tasks_delete on public.tasks;
 create policy tasks_delete on public.tasks for delete to authenticated
   using (public.is_active_user() and created_by = auth.uid());
@@ -794,6 +928,17 @@ drop policy if exists shares_delete on public.task_shares;
 create policy shares_delete on public.task_shares for delete to authenticated
   using (public.is_task_creator(task_id));
 
+-- task_members: los ve quien ve el pendiente; suma o saca gente quien lo creó; cada uno puede salirse
+drop policy if exists members_select on public.task_members;
+create policy members_select on public.task_members for select to authenticated
+  using (user_id = auth.uid() or public.can_see_task(task_id));
+drop policy if exists members_insert on public.task_members;
+create policy members_insert on public.task_members for insert to authenticated
+  with check (public.is_task_creator(task_id) and user_id <> auth.uid());
+drop policy if exists members_delete on public.task_members;
+create policy members_delete on public.task_members for delete to authenticated
+  using (public.is_active_user() and (public.is_task_creator(task_id) or user_id = auth.uid()));
+
 -- comentarios: los lee y escribe quien ve el pendiente
 drop policy if exists comments_select on public.task_comments;
 create policy comments_select on public.task_comments for select to authenticated
@@ -805,7 +950,7 @@ drop policy if exists comments_delete on public.task_comments;
 create policy comments_delete on public.task_comments for delete to authenticated
   using (author_id = auth.uid());
 
--- adjuntos: los ve quien ve el pendiente; suben quien lo creó o quien lo hace
+-- adjuntos: los ve quien ve el pendiente; suben quien lo creó, quien lo hace o quien participa
 drop policy if exists attachments_select on public.task_attachments;
 create policy attachments_select on public.task_attachments for select to authenticated
   using (public.can_see_task(task_id));
@@ -833,14 +978,14 @@ create policy notifications_delete on public.notifications for delete to authent
 grant usage on schema public to authenticated, service_role;
 grant select, insert, update, delete on
   public.profiles, public.invitations, public.user_secrets, public.recurring_tasks,
-  public.tasks, public.task_shares, public.task_comments, public.task_attachments,
+  public.tasks, public.task_shares, public.task_members, public.task_comments, public.task_attachments,
   public.notifications
   to authenticated;
 grant select, insert, update, delete on all tables in schema public to service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;
 revoke all on public.app_config, public.daily_jobs, public.recurring_spawns from anon, authenticated;
 grant execute on function
-  public.is_active_user(), public.is_admin(), public.is_shared_with_me(uuid),
+  public.is_active_user(), public.is_admin(), public.is_shared_with_me(uuid), public.is_task_member(uuid),
   public.can_see_task(uuid), public.can_edit_task(uuid), public.is_task_creator(uuid),
   public.task_id_from_path(text), public.app_tz(), public.emails_enabled(), public.app_settings()
   to authenticated, service_role;
@@ -851,6 +996,8 @@ revoke execute on function public.run_morning(date) from public, anon, authentic
 revoke execute on function public.spawn_recurring(timestamp) from public, anon, authenticated;
 revoke execute on function public.claim_pending_emails(integer) from public, anon, authenticated;
 revoke execute on function public.auto_position(uuid, date, time, smallint, uuid) from public, anon, authenticated;
+revoke execute on function public.task_anchor(uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.is_on_board(uuid, uuid, uuid) from public, anon, authenticated;
 revoke execute on function public.task_payload(public.tasks) from public, anon, authenticated;
 revoke execute on function public.handle_new_user() from public, anon, authenticated;
 grant execute on function public.claim_pending_emails(integer) to service_role;
@@ -896,6 +1043,11 @@ begin
   alter publication supabase_realtime add table public.task_comments;
 exception when duplicate_object then null;
 end $$;
+do $$
+begin
+  alter publication supabase_realtime add table public.task_members;
+exception when duplicate_object then null;
+end $$;
 
 select cron.schedule('todomas-cada-minuto', '* * * * *', 'select public.cron_minute()');
 
@@ -929,7 +1081,8 @@ grant usage, select on all sequences in schema public to authenticated, service_
 
 alter table public.notifications drop constraint if exists notifications_type_check;
 alter table public.notifications add constraint notifications_type_check check (type in
-  ('new_request', 'done', 'date_changed', 'cancelled', 'comment', 'due_soon', 'digest', 'reset_request'));
+  ('new_request', 'done', 'date_changed', 'cancelled', 'comment', 'due_soon', 'digest', 'reset_request',
+   'joint_added', 'joint_done'));
 
 -- La llama la pantalla de login (sin sesión). Nunca dice si el correo existe.
 create or replace function public.request_password_reset(p_email text) returns void

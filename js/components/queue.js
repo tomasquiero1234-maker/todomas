@@ -108,7 +108,7 @@ export function QueuePage() {
               <div class="q-sub">
                 ${!i.can_see && html`<span class="muted-inline"><${Icon} name="lock" size=${12} />${t('queue.hidden')}</span>`}
                 ${i.can_see && i.is_request && html`<span>${mine ? t('queue.yours') : t('queue.by', { name: who?.full_name })}</span>`}
-                ${i.can_see && !i.is_request && html`<span>${t('queue.ownTask')}</span>`}
+                ${i.can_see && !i.is_request && html`<span>${i.is_joint ? t('queue.jointTask') : t('queue.ownTask')}</span>`}
                 ${i.can_see && i.client && html`<span class="muted-inline"><${Icon} name="briefcase" size=${12} />${i.client}</span>`}
               </div>
             </div>

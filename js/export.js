@@ -1,6 +1,6 @@
 // Exportar a Excel (.xlsx) con SheetJS, cargado solo al hacer clic
 import { XLSX_ESM } from './deps.js';
-import { isRequest, tsToLocalDate, hoursBetween, fmtNum, TZ } from './util.js';
+import { isRequest, isJoint, participants, tsToLocalDate, hoursBetween, fmtNum, TZ } from './util.js';
 
 const localDT = (ts) => {
   if (!ts) return '';
@@ -12,11 +12,11 @@ const localDT = (ts) => {
 export function taskRows(tasks, { t, byId, lang }) {
   return tasks.map((x) => ({
     [t('xl.status')]: t(`status.${x.status}`),
-    [t('xl.type')]: isRequest(x) ? t('xl.request') : t('xl.own'),
+    [t('xl.type')]: isRequest(x) ? t('xl.request') : isJoint(x) ? t('xl.joint') : t('xl.own'),
     [t('xl.title')]: x.title,
     [t('xl.client')]: x.client || '',
     [t('xl.requester')]: byId[x.created_by]?.full_name || '',
-    [t('xl.assignee')]: byId[x.assignee_id]?.full_name || '',
+    [t('xl.assignee')]: participants(x).map((u) => byId[u]?.full_name).filter(Boolean).join(', '),
     [t('xl.priority')]: t(`prio.${x.priority}`),
     [t('xl.due')]: x.due_date || '',
     [t('xl.dueTime')]: x.due_time || '',

@@ -2,7 +2,7 @@
 import { html, useState, useMemo, useRef, useEffect } from '../deps.js';
 import { useApp } from '../ctx.js';
 import {
-  cls, isRequest, hoursBetween, median, fmtNum, tsToLocalDate, todayISO, addDays, weekStart, fmtDate, diffDays, dueState,
+  cls, isRequest, onBoard, hoursBetween, median, fmtNum, tsToLocalDate, todayISO, addDays, weekStart, fmtDate, diffDays, dueState,
 } from '../util.js';
 import { Segmented, Stat, Avatar, Icon, Empty } from './ui.js';
 import { taskRows, exportXlsx } from '../export.js';
@@ -116,7 +116,7 @@ export function MetricsPage() {
   const T = todayISO();
 
   const m = useMemo(() => {
-    const mine = tasks.filter((x) => x.assignee_id === me.id);
+    const mine = tasks.filter((x) => onBoard(x, me.id));
     const doneAll = mine.filter((x) => x.status === 'done' && x.completed_at);
     const earliest = doneAll.reduce((a, x) => (tsToLocalDate(x.completed_at) < a ? tsToLocalDate(x.completed_at) : a), T);
     const from = PERIODS[period] ? addDays(T, -PERIODS[period] + 1) : earliest;
@@ -155,14 +155,15 @@ export function MetricsPage() {
       if (b) b.values[isRequest(x) ? 0 : 1] += 1;
     }
 
-    const people = profiles.filter((p) => p.id !== me.id && mine.some((x) => x.created_by === p.id));
+    // por banquero: solo pedidos (los pendientes en conjunto cuentan como tareas propias)
+    const people = profiles.filter((p) => p.id !== me.id && mine.some((x) => isRequest(x) && x.created_by === p.id));
     const perPerson = people.map((p) => {
       const rec = received.filter((x) => x.created_by === p.id);
       const dn = doneReq.filter((x) => x.created_by === p.id);
       return {
         person: p,
         received: rec.length,
-        open: open.filter((x) => x.created_by === p.id).length,
+        open: open.filter((x) => isRequest(x) && x.created_by === p.id).length,
         resp: median(dn.map((x) => hoursBetween(x.created_at, x.completed_at))),
         done: dn.length,
       };

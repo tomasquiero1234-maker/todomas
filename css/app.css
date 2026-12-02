@@ -741,3 +741,9 @@ input[type="date"], input[type="time"] { min-width: 0; }
   padding: 8px 16px; background: var(--primary); color: var(--primary-ink); font-size: 13px; font-weight: 600;
 }
 .update-bar .btn { background: var(--primary-ink); color: var(--primary); height: 28px; }
+
+/* Pendientes en conjunto */
+.kind-picker.three { grid-template-columns: repeat(3, 1fr); }
+.card-who.joint { color: var(--text-2); }
+.card-who.joint .avatar-stack { flex: none; }
+@media (max-width: 760px) { .kind-picker.three { grid-template-columns: 1fr; } }

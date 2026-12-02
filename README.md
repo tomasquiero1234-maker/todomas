@@ -105,6 +105,7 @@ En Supabase, **Edge Functions → Deploy a new function → Via editor**:
 - El banquero pone la prioridad y edita el contenido. Tomás mueve el estado y puede cambiar la fecha (le llega aviso al banquero). Los pedidos no se rechazan.
 - Al marcar **Done**, Tomás puede dejar una respuesta y adjuntar archivos. Al banquero le llega un email y un aviso en la app.
 - Las tareas propias de un banquero quedan **compartidas con Tomás por defecto**. Las puede marcar privadas o compartirlas con más gente.
+- Un pendiente puede hacerse **en conjunto** con otras personas (ver abajo).
 - Las tareas de trabajo de Tomás que no son privadas aparecen en la cola como "Tarea de Tomás", sin detalle. Las privadas no aparecen ni en el conteo.
 
 **Emails** (si están prendidos; además del aviso dentro de la app):
@@ -118,6 +119,20 @@ Los comentarios solo avisan dentro de la app. Todo funciona en hora de Chile.
 
 ---
 
+## Pendientes en conjunto
+Para algo que hacen entre dos o más personas, por ejemplo Tomás y Diego preparando una presentación.
+
+1. En **Nuevo**, elige **En conjunto** y marca con quién.
+2. Le aparece en su tablero, con un aviso en la campana. Cualquiera de los que participan lo puede editar, mover de estado, adjuntar y comentar. Cuando alguien lo marca Done, les avisa a los demás.
+3. Quien lo creó decide con quién lo hacen (puede sumar o sacar personas después, desde la ficha) y si es privado. Solo esa persona lo puede borrar. Los demás pueden **salirse**.
+
+**Quién lo ve:**
+- Si es **privado**, solo lo ven quienes participan. No aparece en ninguna cola ni conteo, y tampoco lo ve el admin si no participa.
+- Si no es privado y participa Tomás, aparece en su cola como "Tarea de Tomás", sin detalle, igual que sus otras tareas. El orden lo decide Tomás.
+- También se puede compartir solo para ver con otras personas.
+
+A un pedido no se le pueden sumar personas: los pedidos siguen siendo de quien pide a quien recibe. Los avisos de los pendientes en conjunto llegan solo a la campana, no por email.
+
 ## Contraseñas olvidadas (sin email)
 1. La persona toca **¿Olvidaste tu contraseña?** → **Pedir contraseña nueva**.
 2. A ti te llega un aviso en la campana. En **Usuarios** aparece arriba, en *"Pidieron una contraseña nueva"*.
@@ -129,7 +144,7 @@ Solo se puede restablecer la contraseña de quien lo pidió en los últimos 7 d�
 ## Desactivar o quitar a alguien
 En **Usuarios**, cada persona tiene dos opciones:
 - **Interruptor Activo:** la persona deja de poder entrar, pero se guarda todo, incluido su historial en las métricas. Se puede volver a activar cuando quieras.
-- **Quitar:** borra su cuenta, sus pendientes (incluidos los privados) y los pedidos que hizo, con sus comentarios y adjuntos. No se puede deshacer. Su correo queda libre para invitarla de nuevo.
+- **Quitar:** borra su cuenta, sus pendientes (incluidos los privados y los en conjunto que creó) y los pedidos que hizo, con sus comentarios y adjuntos. De los pendientes en conjunto que creó otra persona, solo sale ella. No se puede deshacer. Su correo queda libre para invitarla de nuevo.
 
 ## Bueno saber
 
@@ -152,11 +167,14 @@ supabase/03_recurrentes.sql    tus recurrentes
 supabase/04_emails_apagados.sql  interruptor de emails (apagado)
 supabase/05_restablecer_contrasenas.sql  pedir y restablecer contraseñas sin email
 supabase/06_quitar_personas.sql  quitar a alguien de TODOmás
+supabase/07_pendientes_en_conjunto.sql  pendientes que hacen entre varias personas
 supabase/functions/            notify (emails), calendar (.ics), reset-password y remove-user
-supabase/pruebas/              pruebas de privacidad del esquema
+supabase/pruebas/              pruebas de privacidad del esquema (local y en Supabase)
 ```
 
 ## Pruebas
+
+`supabase/pruebas/en_supabase_conjunto.sql` prueba los pendientes en conjunto en el Supabase real, con las cuentas de verdad. Todo pasa dentro de un bloque que se deshace al final, así que no deja nada guardado. Se pega en el SQL Editor y todas las filas deben decir OK.
 
 `supabase/pruebas/` tiene 15 pruebas del esquema: privacidad, permisos, avisos, recurrentes y cola de emails. Se corren contra un Postgres local con una imitación mínima de Supabase:
 

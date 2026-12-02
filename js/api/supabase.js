@@ -6,11 +6,12 @@ import { uuid, safeFileName } from '../util.js';
 const hm = (t) => (t ? t.slice(0, 5) : null);
 
 function normTask(r) {
-  const { task_shares, task_comments, task_attachments, ...t } = r;
+  const { task_shares, task_members, task_comments, task_attachments, ...t } = r;
   return {
     ...t,
     due_time: hm(t.due_time),
     shares: (task_shares || []).map((s) => s.user_id),
+    members: (task_members || []).map((m) => m.user_id),
     comments_count: task_comments?.[0]?.count ?? 0,
     attachments_count: task_attachments?.[0]?.count ?? 0,
   };
@@ -114,7 +115,7 @@ export async function createSupabaseApi(cfg) {
     },
     async listTasks() {
       const rows = await fetchAll(() => sb.from('tasks')
-        .select('*, task_shares(user_id), task_comments(count), task_attachments(count)')
+        .select('*, task_shares(user_id), task_members(user_id), task_comments(count), task_attachments(count)')
         .order('created_at'));
       return rows.map(normTask);
     },
@@ -161,7 +162,7 @@ export async function createSupabaseApi(cfg) {
     },
 
     async createTask(f) {
-      const { shares = [], ...fields } = f;
+      const { shares = [], members = [], ...fields } = f;
       const { data, error } = await sb.from('tasks').insert({
         created_by: uid,
         assignee_id: fields.assignee_id,
@@ -174,12 +175,23 @@ export async function createSupabaseApi(cfg) {
         is_private: !!fields.is_private,
       }).select().single();
       fail(error);
-      const toShare = data.is_private ? [] : shares.filter((u) => u !== uid);
+      // pendiente en conjunto: las demás personas que lo hacen (solo en tareas propias)
+      const joint = data.created_by === data.assignee_id ? [...new Set(members)].filter((u) => u !== uid) : [];
+      if (joint.length) {
+        const m = await sb.from('task_members').insert(joint.map((user_id) => ({ task_id: data.id, user_id })));
+        if (m.error) await sb.from('tasks').delete().eq('id', data.id);
+        fail(m.error);
+      }
+      const toShare = data.is_private ? [] : shares.filter((u) => u !== uid && !joint.includes(u));
       if (toShare.length) {
         const r = await sb.from('task_shares').insert(toShare.map((user_id) => ({ task_id: data.id, user_id })));
         fail(r.error);
       }
-      return normTask({ ...data, task_shares: toShare.map((user_id) => ({ user_id })) });
+      return normTask({
+        ...data,
+        task_shares: toShare.map((user_id) => ({ user_id })),
+        task_members: joint.map((user_id) => ({ user_id })),
+      });
     },
     async updateTask(id, patch) {
       const p = { ...patch };
@@ -197,6 +209,19 @@ export async function createSupabaseApi(cfg) {
       const del = have.filter((u) => !userIds.includes(u));
       if (del.length) fail((await sb.from('task_shares').delete().eq('task_id', id).in('user_id', del)).error);
       if (add.length) fail((await sb.from('task_shares').insert(add.map((user_id) => ({ task_id: id, user_id })))).error);
+    },
+    // pendientes en conjunto: quien lo creó elige con quién; cada uno puede salirse
+    async setMembers(id, userIds) {
+      const { data: cur, error } = await sb.from('task_members').select('user_id').eq('task_id', id);
+      fail(error);
+      const have = cur.map((r) => r.user_id);
+      const add = userIds.filter((u) => u !== uid && !have.includes(u));
+      const del = have.filter((u) => !userIds.includes(u));
+      if (del.length) fail((await sb.from('task_members').delete().eq('task_id', id).in('user_id', del)).error);
+      if (add.length) fail((await sb.from('task_members').insert(add.map((user_id) => ({ task_id: id, user_id })))).error);
+    },
+    async leaveTask(id) {
+      fail((await sb.from('task_members').delete().eq('task_id', id).eq('user_id', uid)).error);
     },
     async deleteTask(id) {
       const { data: atts } = await sb.from('task_attachments').select('storage_path').eq('task_id', id);
@@ -321,6 +346,7 @@ export async function createSupabaseApi(cfg) {
       const ch = sb.channel(`todomas-${uid}`)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'tasks' }, fn)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'task_comments' }, fn)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'task_members' }, fn)
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${uid}` }, fn)
         .subscribe();
       return () => sb.removeChannel(ch);
