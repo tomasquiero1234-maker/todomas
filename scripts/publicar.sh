@@ -1,5 +1,5 @@
 #!/bin/bash
-# Publica TODOmás en GitHub Pages: marca la versión, hace commit de todo lo cambiado y lo sube.
+# Publica TODOmás en GitHub Pages: marca la versión, hace commit de lo cambiado y lo sube.
 # Las pestañas abiertas con una versión vieja se actualizan solas (ver useNewVersion en js/main.js).
 # Uso:  scripts/publicar.sh <<'MSG'
 #       Mensaje del commit
@@ -11,7 +11,9 @@ MSG=$(cat)
 V=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 printf '%s\n' "$V" > version.txt
 printf "// Versión publicada: la escribe scripts/publicar.sh en cada publicación.\n// La app la compara con version.txt (sin caché) para saber si quedó con código viejo.\nexport const VERSION = '%s';\n" "$V" > js/version.js
-git add -A
+# solo lo que ya es parte del proyecto (los archivos nuevos se agregan a mano con git add antes)
+git add -u
+git add version.txt js/version.js
 printf '%s\n' "$MSG" | git commit -q -F -
 GIT_TERMINAL_PROMPT=0 git push -q origin main
 echo "Subido $(git log --oneline -1). Esperando que GitHub Pages lo publique…"
