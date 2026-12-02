@@ -651,7 +651,9 @@ returns table (
   title text,
   client text,
   created_at timestamptz,
-  is_joint boolean
+  is_joint boolean,
+  "position" double precision,  -- solo el número (para reordenar arrastrando), sin detalle
+  can_move boolean              -- ¿quien mira puede cambiarle el lugar en la cola?
 )
 language sql stable security definer set search_path = public as $$
   select q.id, q.pos, q.status, q.priority, q.due_date, q.due_time,
@@ -661,7 +663,12 @@ language sql stable security definer set search_path = public as $$
          case when q.can_see then q.title end,
          case when q.can_see then q.client end,
          q.created_at,
-         q.can_see and exists (select 1 from task_members m where m.task_id = q.id)
+         q.can_see and exists (select 1 from task_members m where m.task_id = q.id),
+         q.position,
+         -- quien recibe la cola mueve todo; en un pendiente en conjunto, también quienes participan
+         q.status = 'todo' and (q.assignee_id = auth.uid()
+           or (q.created_by = q.assignee_id
+               and exists (select 1 from task_members m where m.task_id = q.id and m.user_id = auth.uid())))
   from (
     select t.*,
            (row_number() over (order by (t.status = 'doing') desc, t.position, t.created_at))::int as pos,

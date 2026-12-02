@@ -10,15 +10,19 @@ export function QueuePage() {
   const receiver = byId[receiverId];
   const items = queues[receiverId] || [];
   const isOwner = me.id === receiverId;
+  // quién mueve qué: Tomás todo lo pendiente; los demás, los pendientes en conjunto en que participan
+  const movable = (i) => i.status === 'todo' && (i.can_move ?? isOwner);
+  const canDrag = items.some(movable);
   const listRef = useRef();
   const latest = useRef();
   latest.current = { items, tasks };
 
-  // Tomás puede reordenar su cola arrastrando (solo los pendientes; "en curso" va siempre arriba)
+  // Arrastrar para reordenar (solo los pendientes; "en curso" va siempre arriba)
   useEffect(() => {
-    if (!isOwner || !listRef.current) return undefined;
+    if (!canDrag || !listRef.current) return undefined;
     const s = Sortable.create(listRef.current, {
-      animation: 160, draggable: '.q-row.st-todo', delay: 180, delayOnTouchOnly: true,
+      animation: 160, draggable: '.q-row.st-todo', filter: '.locked', preventOnFilter: false,
+      delay: 180, delayOnTouchOnly: true,
       forceFallback: true, fallbackOnBody: true, fallbackTolerance: 4,
       ghostClass: 'card-ghost', chosenClass: 'card-chosen',
       onEnd: (e) => {
@@ -30,12 +34,13 @@ export function QueuePage() {
         const todo = its.filter((i) => i.status === 'todo' && i.task_id !== item.dataset.id);
         const doingCount = its.filter((i) => i.status === 'doing').length;
         const idx = Math.max(0, newIndex - doingCount);
-        const pos = (i) => i && ts.find((x) => x.id === i.task_id);
+        // el número de orden viene en la cola (también de las filas sin detalle)
+        const pos = (i) => i && { position: i.position ?? ts.find((x) => x.id === i.task_id)?.position };
         moveTask(item.dataset.id, { position: positionBetween(pos(todo[idx - 1]), pos(todo[idx])) });
       },
     });
     return () => s.destroy();
-  }, [isOwner, receiverId, items.length > 0]);
+  }, [canDrag, receiverId, items.length > 0]);
 
   const stats = useMemo(() => {
     const T = todayISO();
@@ -98,7 +103,7 @@ export function QueuePage() {
           let title = i.title;
           if (!i.can_see) title = i.is_request ? t('queue.requestOf', { name: who?.full_name || '?' }) : t('queue.taskOf', { name });
           return html`<li key=${i.task_id} data-id=${i.task_id}
-            class=${cls('q-row', `st-${i.status}`, mine && 'mine', !i.can_see && 'no-detail', isOwner && i.status === 'todo' && 'draggable')}
+            class=${cls('q-row', `st-${i.status}`, mine && 'mine', !i.can_see && 'no-detail', movable(i) ? 'draggable' : 'locked')}
             onClick=${i.can_see ? () => openTask(i.task_id) : undefined} tabindex=${i.can_see ? 0 : -1}
             onKeyDown=${(e) => i.can_see && e.key === 'Enter' && openTask(i.task_id)}>
             <div class="q-pos">${i.queue_pos}</div>
@@ -121,5 +126,6 @@ export function QueuePage() {
         })}
       </ol>`}
     ${isOwner && items.length > 1 && html`<p class="hint">${t('queue.dragHint')}</p>`}
+    ${!isOwner && canDrag && items.length > 1 && html`<p class="hint">${t('queue.dragHintJoint')}</p>`}
   </div>`;
 }

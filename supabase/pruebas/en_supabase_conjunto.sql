@@ -50,6 +50,12 @@ begin
     select * into q from public.get_queue(v_tomas) where task_id = v_task;
     res := array_append(res, (case when q.can_see and q.is_joint and q.title = 'PRUEBA en conjunto'
       then 'OK' else 'FALLO' end) || '|A lo ve en la cola de Tomás, con detalle y marcado "en conjunto"');
+    res := array_append(res, (case when q.can_move then 'OK' else 'FALLO' end) || '|A lo puede mover en la cola de Tomás (participa)');
+    select count(*) into v_int from public.get_queue(v_tomas) g
+    where g.can_move and not exists (
+      select 1 from public.tasks t where t.id = g.task_id and t.created_by = t.assignee_id
+        and (t.assignee_id = v_a or exists (select 1 from public.task_members m where m.task_id = t.id and m.user_id = v_a)));
+    res := array_append(res, (case when v_int = 0 then 'OK' else 'FALLO' end) || '|A no puede mover en la cola de Tomás nada en lo que no participa');
 
     -- ---------- Tomás ----------
     perform set_config('request.jwt.claim.sub', v_tomas::text, true),
@@ -85,8 +91,8 @@ begin
 
     select * into q from public.get_queue(v_tomas) where task_id = v_task;
     res := array_append(res, (case when q.task_id is not null and not q.can_see and q.title is null
-      and q.requester_id = v_tomas and not q.is_joint then 'OK' else 'FALLO' end)
-      || '|B lo ve en la cola como "Tarea de Tomás", sin detalle');
+      and q.requester_id = v_tomas and not q.is_joint and not q.can_move then 'OK' else 'FALLO' end)
+      || '|B lo ve en la cola como "Tarea de Tomás", sin detalle y sin poder moverlo');
 
     update public.tasks set title = 'hackeado' where id = v_task;
     get diagnostics v_int = row_count;

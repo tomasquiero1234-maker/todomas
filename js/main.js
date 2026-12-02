@@ -39,6 +39,19 @@ const APP_FILES = [
     .map((c) => `js/components/${c}.js`),
 ];
 
+// Al reordenar, la fila queda al tiro en su nuevo lugar (sin esperar a que se recargue la cola)
+function reorderQueues(queues, id, position) {
+  const out = {};
+  for (const [k, items] of Object.entries(queues || {})) {
+    if (!items.some((i) => i.task_id === id && i.position != null)) { out[k] = items; continue; }
+    const sorted = items.map((i) => (i.task_id === id ? { ...i, position } : i))
+      .sort((a, b) => (b.status === 'doing') - (a.status === 'doing') || a.position - b.position
+        || String(a.created_at).localeCompare(String(b.created_at)));
+    out[k] = sorted.map((i, n) => ({ ...i, queue_pos: n + 1 }));
+  }
+  return out;
+}
+
 // ¿Se publicó una versión nueva mientras la pestaña estaba abierta?
 function useNewVersion() {
   const [available, setAvailable] = useState(false);
@@ -163,7 +176,11 @@ function App({ api, lang, setLang }) {
   };
 
   const moveTask = useCallback(async (id, patch) => {
-    setData((d) => ({ ...d, tasks: d.tasks.map((x) => (x.id === id ? { ...x, ...patch, ...(patch.status === 'done' ? { completed_at: new Date().toISOString() } : {}) } : x)) }));
+    setData((d) => ({
+      ...d,
+      tasks: d.tasks.map((x) => (x.id === id ? { ...x, ...patch, ...(patch.status === 'done' ? { completed_at: new Date().toISOString() } : {}) } : x)),
+      queues: 'position' in patch && !patch.status ? reorderQueues(d.queues, id, patch.position) : d.queues,
+    }));
     try {
       await api.updateTask(id, patch);
     } catch (e) {

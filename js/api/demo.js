@@ -296,6 +296,8 @@ export function createDemoApi() {
             requester_id: isRequest(t) ? t.created_by : receiverId, is_request: isRequest(t), can_see: see,
             title: see ? t.title : null, client: see ? t.client : null, created_at: t.created_at,
             is_joint: see && t.members.length > 0,
+            position: t.position,
+            can_move: t.status === 'todo' && (t.assignee_id === uid || (!isRequest(t) && isMember(t.id, uid))),
           };
         });
     },
