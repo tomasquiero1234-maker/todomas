@@ -1,4 +1,4 @@
-// Crear: un pedido a Tomás, una tarea propia o un pendiente en conjunto
+// Crear: un pedido a Tomás o una tarea propia (que se puede asignar también a otras personas)
 import { html, useState, useRef } from '../deps.js';
 import { useApp } from '../ctx.js';
 import { cls, todayISO, addDays, isoWeekday, firstName, shortName, fmtDate, listNames } from '../util.js';
@@ -8,11 +8,12 @@ export function NewTaskModal({ preset, onClose }) {
   const { t, me, profiles, byId, receivers, api, reload, toast, lang, errorText } = useApp();
   const targets = receivers.filter((r) => r.id !== me.id);
   const partnersAll = profiles.filter((p) => p.active && p.id !== me.id);
-  const kinds = [targets.length > 0 && 'request', 'mine', partnersAll.length > 0 && 'joint'].filter(Boolean);
-  const [kind, setKind] = useState(preset === 'joint' && partnersAll.length ? 'joint'
-    : targets.length && preset !== 'mine' ? 'request' : 'mine');
+  const kinds = [targets.length > 0 && 'request', 'mine'].filter(Boolean);
+  // preset: 'request' | 'mine' | { kind, members } (desde Equipo: "Nuevo con Diego")
+  const presetKind = typeof preset === 'object' ? preset?.kind : preset;
+  const [kind, setKind] = useState(targets.length && (!presetKind || presetKind === 'request') ? 'request' : 'mine');
   const [assignee, setAssignee] = useState(targets[0]?.id);
-  const [members, setMembers] = useState([]);
+  const [members, setMembers] = useState(() => (preset?.members || []).filter((id) => partnersAll.some((p) => p.id === id)));
   const [f, setF] = useState({ title: '', detail: '', client: '', due_date: '', due_time: '', priority: 2, is_private: false });
   const [shares, setShares] = useState(null);
   const [files, setFiles] = useState([]);
@@ -20,14 +21,15 @@ export function NewTaskModal({ preset, onClose }) {
   const fileRef = useRef();
   const set = (k) => (e) => setF({ ...f, [k]: e?.target ? e.target.value : e });
 
-  const own = kind !== 'request';  // tarea mía o en conjunto
-  const inJoint = (id) => kind === 'joint' && members.includes(id);
+  const own = kind !== 'request';  // tarea mía (sola o asignada también a otras personas)
+  const joint = own && members.length > 0;
+  const inJoint = (id) => joint && members.includes(id);
   const others = profiles.filter((p) => p.active && p.id !== me.id && (own || p.id !== assignee) && !inJoint(p.id));
   // por defecto, las tareas de un banquero quedan compartidas con Tomás (para que pueda ayudar)
   const defaultShares = own && !me.accepts_requests ? targets.map((r) => r.id) : [];
   const effShares = (shares ?? defaultShares).filter((id) => !inJoint(id));
   const target = profiles.find((p) => p.id === assignee);
-  const jointReceiver = kind === 'joint' ? targets.find((r) => members.includes(r.id)) : null;
+  const jointReceiver = joint ? targets.find((r) => members.includes(r.id)) : null;
   const memberNames = listNames(members.map((id) => shortName(byId[id], byId)), lang);
 
   const T = todayISO();
@@ -42,7 +44,6 @@ export function NewTaskModal({ preset, onClose }) {
   async function submit(e) {
     e?.preventDefault();
     if (!f.title.trim()) return toast(t('new.needTitle'), 'error');
-    if (kind === 'joint' && !members.length) return toast(t('new.needMembers'), 'error');
     setBusy(true);
     try {
       const created = await api.createTask({
@@ -52,7 +53,7 @@ export function NewTaskModal({ preset, onClose }) {
         assignee_id: kind === 'request' ? assignee : me.id,
         is_private: own && f.is_private,
         shares: own && f.is_private ? [] : effShares,
-        members: kind === 'joint' ? members : [],
+        members: joint ? members : [],
       });
       for (const file of files) await api.uploadAttachment(created.id, file, 'request');
       const data = await reload();
@@ -60,7 +61,7 @@ export function NewTaskModal({ preset, onClose }) {
         const q = data?.queues?.[assignee] || [];
         const pos = q.find((i) => i.task_id === created.id)?.queue_pos;
         toast(pos ? t('new.sentPos', { name: firstName(target?.full_name), pos: t('ordinal', { n: pos }), total: q.length }) : t('new.sent'));
-      } else toast(kind === 'joint' ? t('new.createdJoint', { names: memberNames }) : t('new.created'));
+      } else toast(joint ? t('new.createdJoint', { names: memberNames }) : t('new.created'));
       onClose();
     } catch (err) {
       toast(errorText(err), 'error');
@@ -73,7 +74,7 @@ export function NewTaskModal({ preset, onClose }) {
       <button class="btn primary" disabled=${busy} onClick=${submit}>
         <${Icon} name=${kind === 'request' ? 'send' : 'plus'} />${kind === 'request' ? t('new.send') : t('new.create')}</button>`}>
     <form class="new-form" onSubmit=${submit}>
-      ${kinds.length > 1 && html`<div class=${cls('kind-picker', kinds.length === 3 && 'three')}>
+      ${kinds.length > 1 && html`<div class="kind-picker">
         ${kinds.includes('request') && html`<button type="button" class=${cls('kind', kind === 'request' && 'on')} onClick=${() => setKind('request')}>
           <span class="kind-icon"><${Icon} name="send" size=${18} /></span>
           <span><b>${t('new.kindRequest', { name: firstName(target?.full_name || targets[0].full_name) })}</b>
@@ -83,16 +84,6 @@ export function NewTaskModal({ preset, onClose }) {
           <span class="kind-icon"><${Icon} name="check" size=${18} /></span>
           <span><b>${t('new.kindMine')}</b><small>${t('new.kindMineHint')}</small></span>
         </button>
-        ${kinds.includes('joint') && html`<button type="button" class=${cls('kind', kind === 'joint' && 'on')} onClick=${() => setKind('joint')}>
-          <span class="kind-icon"><${Icon} name="users" size=${18} /></span>
-          <span><b>${t('new.kindJoint')}</b><small>${t('new.kindJointHint')}</small></span>
-        </button>`}
-      </div>`}
-
-      ${kind === 'joint' && html`<div class="field">
-        <span>${t('new.with')} *</span>
-        <${PeoplePicker} people=${partnersAll} value=${members} onChange=${setMembers} />
-        <p class="hint">${t('new.withHint')}</p>
       </div>`}
 
       ${kind === 'request' && targets.length > 1 && html`<div class="field">
@@ -107,6 +98,12 @@ export function NewTaskModal({ preset, onClose }) {
         <span>${t('field.title')} *</span>
         <input value=${f.title} onInput=${set('title')} placeholder=${kind === 'request' ? t('field.titlePhRequest') : t('field.titlePh')} maxlength="200" autofocus />
       </label>
+
+      ${own && partnersAll.length > 0 && html`<div class="field assign-field">
+        <span><${Icon} name="users" size=${14} />${t('new.assign')}</span>
+        <${PeoplePicker} people=${partnersAll} value=${members} onChange=${setMembers} />
+        <p class="hint">${joint ? t('new.assignHintOn', { names: memberNames }) : t('new.assignHint')}</p>
+      </div>`}
 
       <div class="fields two">
         <label class="field">
@@ -152,9 +149,9 @@ export function NewTaskModal({ preset, onClose }) {
         ${kind === 'request'
           ? html`<p class="hint">${t('new.requestVisibility', { name: firstName(target?.full_name) })}</p>`
           : html`<${Toggle} checked=${f.is_private} onChange=${set('is_private')} label=${t('field.private')}
-              hint=${kind === 'joint' ? t('field.privateJointHint') : t('field.privateHint')} />`}
+              hint=${joint ? t('field.privateJointHint') : t('field.privateHint')} />`}
         ${!(own && f.is_private) && others.length > 0 && html`<div class="share-block">
-          <div class="label">${kind === 'request' ? t('task.shareDetailToo') : kind === 'joint' ? t('task.shareJointWith') : t('task.shareWith')}</div>
+          <div class="label">${kind === 'request' ? t('task.shareDetailToo') : joint ? t('task.shareJointWith') : t('task.shareWith')}</div>
           <${PeoplePicker} people=${others} value=${effShares} onChange=${setShares} />
         </div>`}
         ${own && !f.is_private && me.accepts_requests && html`<p class="hint">${t('task.ownInQueue')}</p>`}

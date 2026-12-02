@@ -122,9 +122,11 @@ Los comentarios solo avisan dentro de la app. Todo funciona en hora de Chile.
 ## Pendientes en conjunto
 Para algo que hacen entre dos o más personas, por ejemplo Tomás y Diego preparando una presentación.
 
-1. En **Nuevo**, elige **En conjunto** y marca con quién.
+1. En **Nuevo** (o en la ficha de una tarea tuya), marca a las personas en **Asignar también a**. En **Equipo**, el botón **Nuevo con {nombre}** la deja asignada de una vez.
 2. Le aparece en su tablero, con un aviso en la campana. Cualquiera de los que participan lo puede editar, mover de estado, adjuntar y comentar. Cuando alguien lo marca Done, les avisa a los demás.
 3. Quien lo creó decide con quién lo hacen (puede sumar o sacar personas después, desde la ficha) y si es privado. Solo esa persona lo puede borrar. Los demás pueden **salirse**.
+
+**Dónde se ven:** en **Mi tablero**, el filtro **En conjunto** muestra solo esos (y **Mías** muestra solo los tuyos sin nadie más). En **Equipo**, cada persona tiene arriba **En conjunto con {nombre}**: lo que hacen juntos, y se puede arrastrar como en el tablero. Debajo sigue su tablero con lo que te compartió.
 
 **Quién lo ve:**
 - Si es **privado**, solo lo ven quienes participan. No aparece en ninguna cola ni conteo, y tampoco lo ve el admin si no participa.

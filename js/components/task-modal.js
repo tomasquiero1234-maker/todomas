@@ -164,6 +164,18 @@ export function TaskModal({ id, onClose }) {
             aria-label=${t('field.title')} onKeyDown=${(e) => e.key === 'Enter' && e.preventDefault()}></textarea>`
         : html`<h2 class="task-title">${task.title}</h2>`}
 
+      ${!req && (isCreator || joint) && html`<div class="field assign-field">
+        <span><${Icon} name="users" size=${14} />${isCreator ? t('new.assign') : t('task.assignedTo')}</span>
+        ${isCreator
+          ? html`<${PeoplePicker} people=${memberCandidates} value=${task.members || []} onChange=${setMembers} disabled=${busy} />
+            <p class="hint">${joint ? t('task.membersHint') : t('new.assignHint')}</p>`
+          : html`<div class="seen-by">
+              ${participants(task).map((u) => byId[u]).filter(Boolean).map((p) => html`<span class="seen-chip" key=${p.id}><${Avatar} person=${p} size=${20} />${p.id === me.id ? t('you') : p.full_name}</span>`)}
+            </div>
+            <p class="hint">${t('task.membersHintMember', { name: shortName(requester, byId) })}</p>
+            ${isMember && html`<div><button class="btn ghost sm" disabled=${busy} onClick=${leave}><${Icon} name="x" size=${14} />${t('task.leave')}</button></div>`}`}
+      </div>`}
+
       <div class="fields two">
         <label class="field">
           <span>${t('field.client')}</span>
@@ -204,18 +216,6 @@ export function TaskModal({ id, onClose }) {
         <div class="callout-title"><${Icon} name="check" size=${15} />${t('task.doneNote', { name: firstName(assignee?.full_name) })}</div>
         <div class="prewrap">${task.done_note}</div>
       </div>`}
-
-      ${!req && (isCreator || joint) && html`<section class="task-section">
-        <h3><${Icon} name="users" size=${15} />${t('task.members')}</h3>
-        ${isCreator
-          ? html`<${PeoplePicker} people=${memberCandidates} value=${task.members || []} onChange=${setMembers} disabled=${busy} />
-            <p class="hint">${joint ? t('task.membersHint') : t('task.membersAddHint')}</p>`
-          : html`<div class="seen-by">
-              ${participants(task).map((u) => byId[u]).filter(Boolean).map((p) => html`<span class="seen-chip" key=${p.id}><${Avatar} person=${p} size=${20} />${p.id === me.id ? t('you') : p.full_name}</span>`)}
-            </div>
-            <p class="hint">${t('task.membersHintMember', { name: shortName(requester, byId) })}</p>
-            ${isMember && html`<button class="btn ghost sm" disabled=${busy} onClick=${leave}><${Icon} name="x" size=${14} />${t('task.leave')}</button>`}`}
-      </section>`}
 
       <section class="task-section">
         <h3><${Icon} name="eye" size=${15} />${t('task.visibility')}</h3>

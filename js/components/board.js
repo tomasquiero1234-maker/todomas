@@ -151,34 +151,10 @@ function RequestsStrip({ requests }) {
   </section>`;
 }
 
-export function BoardPage() {
-  const { t, me, tasks, profiles, byId, receivers, openNew, moveTask, openDone, toast } = useApp();
-  const [filter, setFilter] = useState('all');
-  const [who, setWho] = useState(null);
-  const isReceiver = me.accepts_requests;
-
-  // lo que me toca hacer y los pendientes en conjunto en que participo
-  const mine = useMemo(() => tasks.filter((x) => onBoard(x, me.id)), [tasks, me.id]);
-  const myRequests = useMemo(() => tasks.filter((x) => x.created_by === me.id && x.assignee_id !== me.id), [tasks, me.id]);
-  // número en la cola: igual al que ven los demás (los privados no cuentan)
-  const nums = useMemo(() => {
-    const m = {};
-    if (isReceiver) queueOrder(mine.filter((x) => !x.is_private)).forEach((x, i) => { m[x.id] = i + 1; });
-    return m;
-  }, [mine, isReceiver]);
-
-  let shown = mine;
-  if (filter === 'requests') shown = shown.filter(isRequest);
-  if (filter === 'mine') shown = shown.filter((x) => !isRequest(x));
-  if (who) shown = shown.filter((x) => x.created_by === who || participants(x).includes(who));
-
-  const open = mine.filter((x) => x.status !== 'done');
-  const urgent = open.filter((x) => ['overdue', 'today'].includes(dueState(x))).length;
-  const reqOpen = open.filter(isRequest).length;
-  const requesters = profiles.filter((p) => p.id !== me.id && mine.some((x) => x.status !== 'done'
-    && (x.created_by === p.id || participants(x).includes(p.id))));
-
-  async function handleMove(id, status, index, lists) {
+// Mover una tarjeta (arrastrar): estado y orden. Lo usan Mi tablero y Equipo.
+export function useMove() {
+  const { t, me, tasks, byId, moveTask, openDone, toast } = useApp();
+  return async function handleMove(id, status, index, lists) {
     const task = tasks.find((x) => x.id === id);
     if (!task) return;
     const target = lists[status].filter((x) => x.id !== id);
@@ -192,7 +168,57 @@ export function BoardPage() {
     if (patch.status === 'done' && isRequest(task)) return openDone(task.id);
     if (!Object.keys(patch).length) return;
     await moveTask(id, patch);
-  }
+  };
+}
+
+// Números de la cola de quien recibe pedidos (igual a los que ven los demás; lo privado no cuenta)
+export function useQueueNums(mine) {
+  const { me } = useApp();
+  return useMemo(() => {
+    const m = {};
+    if (me.accepts_requests) queueOrder(mine.filter((x) => !x.is_private)).forEach((x, i) => { m[x.id] = i + 1; });
+    return m;
+  }, [mine, me.accepts_requests]);
+}
+
+export function BoardPage() {
+  const { t, me, tasks, profiles, receivers } = useApp();
+  const [filter, setFilter] = useState('all');
+  const [who, setWho] = useState(null);
+  const isReceiver = me.accepts_requests;
+  const handleMove = useMove();
+
+  // lo que me toca hacer y los pendientes en conjunto en que participo
+  const mine = useMemo(() => tasks.filter((x) => onBoard(x, me.id)), [tasks, me.id]);
+  const myRequests = useMemo(() => tasks.filter((x) => x.created_by === me.id && x.assignee_id !== me.id), [tasks, me.id]);
+  const nums = useQueueNums(mine);
+
+  const open = mine.filter((x) => x.status !== 'done');
+  const urgent = open.filter((x) => ['overdue', 'today'].includes(dueState(x))).length;
+  const reqOpen = open.filter(isRequest).length;
+  const jointOpen = open.filter(isJoint).length;
+  const hasJoint = mine.some(isJoint);
+  // si dejó de haber pendientes en conjunto, el filtro vuelve a Todo
+  const view = filter === 'joint' && !hasJoint ? 'all' : filter;
+
+  let shown = mine;
+  if (view === 'requests') shown = shown.filter(isRequest);
+  if (view === 'mine') shown = shown.filter((x) => !isRequest(x) && !isJoint(x));
+  if (view === 'joint') shown = shown.filter(isJoint);
+  const involves = (x, id) => x.created_by === id || participants(x).includes(id);
+  // las caras para filtrar: quienes aparecen en lo abierto de esta vista
+  const requesters = view === 'mine' ? [] : profiles.filter((p) => p.id !== me.id
+    && shown.some((x) => x.status !== 'done' && involves(x, p.id)));
+  const whoOn = requesters.some((p) => p.id === who) ? who : null;
+  if (whoOn) shown = shown.filter((x) => involves(x, whoOn));
+  const withCount = (label, n) => (n > 0 ? html`${label}<span class="seg-count">${n}</span>` : label);
+  const options = [
+    { value: 'all', label: t('filter.all') },
+    isReceiver && { value: 'requests', label: withCount(t('filter.requests'), reqOpen) },
+    { value: 'mine', label: t('filter.mine') },
+    hasJoint && { value: 'joint', label: html`<${Icon} name="users" size=${14} />${withCount(t('filter.joint'), jointOpen)}` },
+  ].filter(Boolean);
+  const showFilters = options.length > 2;
 
   return html`<div class="page">
     <div class="page-head">
@@ -201,6 +227,7 @@ export function BoardPage() {
         <p class="sub">
           ${t('board.summary', { n: open.length })}
           ${isReceiver && reqOpen > 0 && html` · ${t('board.summaryReq', { n: reqOpen })}`}
+          ${jointOpen > 0 && html` · ${t('board.summaryJoint', { n: jointOpen })}`}
           ${urgent > 0 && html` · <span class="text-critical">${t('board.summaryUrgent', { n: urgent })}</span>`}
         </p>
       </div>
@@ -209,20 +236,17 @@ export function BoardPage() {
     ${!isReceiver && receivers.length > 0 && html`<${RequestsStrip} requests=${myRequests} />`}
     ${!isReceiver && html`<h2 class="section-title">${t('board.myTasks')}</h2>`}
 
-    ${isReceiver && html`<div class="filters">
-      <${Segmented} small value=${filter} onChange=${(v) => { setFilter(v); if (v === 'mine') setWho(null); }} options=${[
-        { value: 'all', label: t('filter.all') },
-        { value: 'requests', label: t('filter.requests') },
-        { value: 'mine', label: t('filter.mine') },
-      ]} />
-      ${filter !== 'mine' && requesters.length > 0 && html`<div class="who-filter">
-        ${requesters.map((p) => html`<button key=${p.id} class=${cls('who-btn', who === p.id && 'on')}
-          onClick=${() => setWho(who === p.id ? null : p.id)} aria-pressed=${who === p.id} title=${p.full_name}>
+    ${showFilters && html`<div class="filters">
+      <${Segmented} small value=${view} onChange=${setFilter} options=${options} />
+      ${requesters.length > 0 && html`<div class="who-filter">
+        ${requesters.map((p) => html`<button key=${p.id} class=${cls('who-btn', whoOn === p.id && 'on')}
+          onClick=${() => setWho(whoOn === p.id ? null : p.id)} aria-pressed=${whoOn === p.id} title=${p.full_name}>
           <${Avatar} person=${p} size=${26} />
         </button>`)}
-        ${who && html`<button class="btn ghost sm" onClick=${() => setWho(null)}>${t('filter.clear')}</button>`}
+        ${whoOn && html`<button class="btn ghost sm" onClick=${() => setWho(null)}>${t('filter.clear')}</button>`}
       </div>`}
     </div>`}
+    ${view === 'joint' && html`<p class="hint filter-hint">${t('board.jointHint')}</p>`}
 
     <${Kanban} tasks=${shown} nums=${nums} draggable onMove=${handleMove}
       emptyHint=${isReceiver ? t('col.emptyTodoReceiver') : t('col.emptyTodo')} />
