@@ -114,10 +114,17 @@ export async function createSupabaseApi(cfg) {
       return data;
     },
     async listTasks() {
-      const rows = await fetchAll(() => sb.from('tasks')
-        .select('*, task_shares(user_id), task_members(user_id), task_comments(count), task_attachments(count)')
+      const sel = (withMembers) => fetchAll(() => sb.from('tasks')
+        .select(`*, task_shares(user_id),${withMembers ? ' task_members(user_id),' : ''} task_comments(count), task_attachments(count)`)
         .order('created_at'));
-      return rows.map(normTask);
+      try {
+        return (await sel(true)).map(normTask);
+      } catch (e) {
+        // la base todavía no tiene los pendientes en conjunto (falta correr 07): seguimos sin ellos
+        if (!['PGRST200', 'PGRST205'].includes(e.raw?.code)) throw e;
+        console.warn('TODOmás: falta la tabla task_members (correr 07_pendientes_en_conjunto.sql)');
+        return (await sel(false)).map(normTask);
+      }
     },
     async getAppSettings() {
       const { data, error } = await sb.rpc('app_settings');

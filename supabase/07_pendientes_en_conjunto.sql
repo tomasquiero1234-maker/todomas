@@ -428,6 +428,9 @@ begin
 exception when duplicate_object then null;
 end $$;
 
+-- Que la API de Supabase vea la tabla nueva de inmediato
+notify pgrst, 'reload schema';
+
 -- Verificación: debe mostrar 3 filas con "sí"
 select 'tabla task_members' as que, case when to_regclass('public.task_members') is not null then 'sí' else 'NO' end as listo
 union all

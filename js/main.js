@@ -175,6 +175,14 @@ function App({ api, lang, setLang }) {
 
   if (!data.loaded) return html`<${Splash} />`;
   const { me } = data;
+  if (!me && data.error) {
+    return html`<div class="auth"><div class="auth-card">
+      <${Brand} big />
+      <${Empty} icon="alert" title=${t('error.load')} text=${errorText(data.error)} />
+      <button class="btn primary block" onClick=${reload}>${t('retry')}</button>
+      <button class="btn ghost block" onClick=${() => api.signOut()}>${t('nav.signOut')}</button>
+    </div></div>`;
+  }
   if (!me || !me.active) {
     return html`<div class="auth"><div class="auth-card">
       <${Brand} big />
